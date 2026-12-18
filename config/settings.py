@@ -13,7 +13,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 env = environ.Env(
     DJANGO_DEBUG=(bool, False),
     DJANGO_ALLOWED_HOSTS=(list, ["localhost", "127.0.0.1", "paceven-backend.onrender.com"]),
-    CORS_ALLOWED_ORIGINS=(list, ["http://localhost:5173", "http://localhost:5174"]),
+    CORS_ALLOWED_ORIGINS=(list, ["http://localhost:5173", "http://localhost:5174", "paceven-backend.onrender.com","https://paceven-backend.onrender.com/"]),
 )
 
 env_file = BASE_DIR / ".env"
@@ -95,7 +95,7 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 
 # Database (supports DATABASE_URL, PostgreSQL, or SQLite via DB_ENGINE)
-DB_ENGINE = env("DB_ENGINE", default="postgresql").lower()
+DB_ENGINE = env("DB_ENGINE", default="sqlite").lower()
 
 if env("DATABASE_URL", default=None):
     DATABASES = {
