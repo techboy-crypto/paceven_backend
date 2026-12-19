@@ -24,6 +24,7 @@ env = environ.Env(
             "http://localhost:5173",
             "http://localhost:5174",
             "https://paceven-backend.onrender.com",
+            "https://paceven-frontend.onrender.com",
         ]
     ),
 )
