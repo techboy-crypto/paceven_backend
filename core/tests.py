@@ -204,7 +204,7 @@ class AdminPhase12APITests(APITestCase):
             last_name="Shopper",
         )
         self.admin = User.objects.create_superuser(
-            email="admin@dukatech.co.ke",
+            email="admin@paceven.co.ke",
             password="AdminPassword!2026",
             first_name="Store",
             last_name="Admin",
@@ -361,7 +361,7 @@ class AdminPhase12APITests(APITestCase):
     def test_end_to_end_guest_to_order_payment_and_admin_dashboard_summary(self):
         product = Product.objects.get(slug="asus-vivobook-14-x1404-i7-1355u")
 
-        # 1. Guest adds to cart and applies DUKA10 coupon
+        # 1. Guest adds to cart and applies PACE10 coupon
         guest_add = self.client.post(
             reverse("cart:cart-item-add"),
             {"product_id": str(product.id), "quantity": 1},
@@ -370,7 +370,7 @@ class AdminPhase12APITests(APITestCase):
         session_token = guest_add.headers["X-Cart-Session"]
         self.client.post(
             reverse("cart:cart-apply-coupon"),
-            {"code": "DUKA10"},
+            {"code": "PACE10"},
             format="json",
             HTTP_X_CART_SESSION=session_token,
         )
@@ -384,7 +384,7 @@ class AdminPhase12APITests(APITestCase):
             HTTP_X_CART_SESSION=session_token,
         )
         self.assertEqual(merge_res.status_code, status.HTTP_200_OK)
-        self.assertEqual(merge_res.json()["data"]["coupon"]["code"], "DUKA10")
+        self.assertEqual(merge_res.json()["data"]["coupon"]["code"], "PACE10")
 
         # 3. Customer places order
         order_res = self.client.post(

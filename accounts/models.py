@@ -34,7 +34,7 @@ class UserManager(BaseUserManager):
 
 
 class User(AbstractBaseUser, PermissionsMixin, BaseUUIDModel):
-    """Custom email-based user model for DukaTech customers and staff."""
+    """Custom email-based user model for Paceven customers and staff."""
 
     email = models.EmailField(unique=True, db_index=True)
     first_name = models.CharField(max_length=150)

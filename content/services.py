@@ -7,10 +7,10 @@ from content.models import NotificationLog
 logger = logging.getLogger("content")
 
 STORE_INFO_PAYLOAD = {
-    "name": "DukaTech Electronics",
+    "name": "Paceven Electronics",
     "address": "Tech Hub Plaza M2, Kimathi Way, Nairobi CBD",
     "phones": ["+254 700 123 456", "+254 711 987 654"],
-    "email": "hello@dukatech-store.example",
+    "email": "hello@paceven.co.ke",
     "hours": {
         "weekdays": "Mon–Fri: 8:00 a.m – 5:30 p.m",
         "saturday": "Sat: 9:00 a.m – 2:30 p.m",
@@ -86,7 +86,7 @@ STORE_INFO_PAYLOAD = {
             ],
         },
         "about": {
-            "title": "About DukaTech Storefront",
+            "title": "About Paceven Storefront",
             "subtitle": "Modern electronics shopping for workstations, networking, gaming, and imaging.",
             "sections": [
                 {
@@ -110,9 +110,9 @@ STORE_INFO_PAYLOAD = {
             "subtitle": "Share tech flexibility with colleagues, family, and friends.",
             "sections": [
                 {
-                    "heading": "Use Code DUKA10 or SAVE500 in Cart",
+                    "heading": "Use Code PACE10 or SAVE500 in Cart",
                     "body": (
-                        "Apply promotional codes DUKA10 (10% off), SAVE500 (KSh 500 off), or "
+                        "Apply promotional codes PACE10 (10% off), SAVE500 (KSh 500 off), or "
                         "TECH2026 (5% off) directly inside the Shopping Cart page."
                     ),
                 },
@@ -147,7 +147,7 @@ def dispatch_notification(
             send_mail(
                 subject=subject,
                 message=body,
-                from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@dukatech.co.ke"),
+                from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@paceven.co.ke"),
                 recipient_list=[recipient],
                 fail_silently=False,
             )
@@ -164,7 +164,7 @@ def dispatch_notification(
 
 def notify_contact_inquiry(inquiry):
     """Send internal alert & customer confirmation logs for a new ContactInquiry."""
-    support_email = getattr(settings, "STORE_SUPPORT_EMAIL", "hello@dukatech-store.example")
+    support_email = getattr(settings, "STORE_SUPPORT_EMAIL", "hello@paceven.co.ke")
     dispatch_notification(
         channel=NotificationLog.Channel.EMAIL,
         recipient=support_email,
@@ -177,14 +177,14 @@ def notify_contact_inquiry(inquiry):
         subject=f"We received your message: {inquiry.subject}",
         body=(
             f"Hello {inquiry.name},\n\n"
-            "Thank you for contacting DukaTech. Our hardware support team will reply shortly."
+            "Thank you for contacting Paceven. Our hardware support team will reply shortly."
         ),
     )
 
 
 def notify_callback_request(callback):
     """Send internal support notification log for a new CallbackRequest."""
-    support_email = getattr(settings, "STORE_SUPPORT_EMAIL", "hello@dukatech-store.example")
+    support_email = getattr(settings, "STORE_SUPPORT_EMAIL", "hello@paceven.co.ke")
     dispatch_notification(
         channel=NotificationLog.Channel.EMAIL,
         recipient=support_email,

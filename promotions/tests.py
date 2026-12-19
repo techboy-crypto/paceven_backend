@@ -79,7 +79,7 @@ class CouponPhase10APITests(APITestCase):
     def test_guest_apply_remove_and_clear_coupon(self):
         # Empty cart cannot apply a coupon
         empty_res = self.client.post(
-            self.apply_coupon_url, {"code": "DUKA10"}, format="json"
+            self.apply_coupon_url, {"code": "PACE10"}, format="json"
         )
         self.assertEqual(empty_res.status_code, status.HTTP_400_BAD_REQUEST)
 
@@ -92,17 +92,17 @@ class CouponPhase10APITests(APITestCase):
         self.assertEqual(add_res.status_code, status.HTTP_201_CREATED)
         session_token = add_res.headers["X-Cart-Session"]
 
-        # Apply lowercase DUKA10 -> 10% discount calculated server-side
+        # Apply lowercase PACE10 -> 10% discount calculated server-side
         apply_res = self.client.post(
             self.apply_coupon_url,
-            {"code": "duka10"},
+            {"code": "pace10"},
             format="json",
             HTTP_X_CART_SESSION=session_token,
         )
         self.assertEqual(apply_res.status_code, status.HTTP_200_OK)
         data = apply_res.json()["data"]
         expected_discount = (self.product.price * Decimal("0.10")).quantize(Decimal("0.01"))
-        self.assertEqual(data["coupon"]["code"], "DUKA10")
+        self.assertEqual(data["coupon"]["code"], "PACE10")
         self.assertEqual(data["discount_amount"], f"{expected_discount:.2f}")
         self.assertEqual(
             Decimal(data["total_after_discount"]),
@@ -195,7 +195,7 @@ class CouponPhase10APITests(APITestCase):
         )
         self.client.post(
             self.apply_coupon_url,
-            {"code": "DUKA10"},
+            {"code": "PACE10"},
             format="json",
         )
 
@@ -217,11 +217,11 @@ class CouponPhase10APITests(APITestCase):
         expected_discount = (self.product.price * Decimal("0.10")).quantize(Decimal("0.01"))
         expected_total = self.product.price - expected_discount + Decimal("500.00")
 
-        self.assertEqual(order_data["coupon_code"], "DUKA10")
+        self.assertEqual(order_data["coupon_code"], "PACE10")
         self.assertEqual(order_data["discount_amount"], f"{expected_discount:.2f}")
         self.assertEqual(order_data["total"], f"{expected_total:.2f}")
 
-        coupon = Coupon.objects.get(code="DUKA10")
+        coupon = Coupon.objects.get(code="PACE10")
         self.assertEqual(coupon.used_count, 1)
         order = Order.objects.get(order_number=order_data["order_number"])
         self.assertEqual(order.coupon_id, coupon.id)

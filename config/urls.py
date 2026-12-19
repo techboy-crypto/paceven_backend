@@ -1,5 +1,5 @@
 """
-Root URL configuration for DukaTech E-Commerce Backend.
+Root URL configuration for Paceven E-Commerce Backend.
 """
 
 from django.conf import settings

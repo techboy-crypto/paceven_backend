@@ -36,7 +36,7 @@ class BlogPost(BaseUUIDModel):
         blank=True,
         related_name="blog_posts",
     )
-    author_name = models.CharField(max_length=120, default="DukaTech Hardware Lab")
+    author_name = models.CharField(max_length=120, default="Paceven Hardware Lab")
     title = models.CharField(max_length=255)
     short_title = models.CharField(max_length=200, blank=True, default="")
     slug = models.SlugField(max_length=260, unique=True, db_index=True)

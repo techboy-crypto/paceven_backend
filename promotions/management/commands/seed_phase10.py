@@ -6,7 +6,7 @@ from promotions.models import Coupon
 
 DEFAULT_COUPONS = [
     {
-        "code": "DUKA10",
+        "code": "PACE10",
         "discount_type": Coupon.DiscountType.PERCENT,
         "value": Decimal("10.00"),
         "label": "10% Storewide Discount",

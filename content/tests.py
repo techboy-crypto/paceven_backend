@@ -117,6 +117,6 @@ class ContentPhase11APITests(APITestCase):
         res = self.client.get(reverse("content:store-info"))
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         data = res.json()["data"]
-        self.assertEqual(data["name"], "DukaTech Electronics")
+        self.assertEqual(data["name"], "Paceven Electronics")
         self.assertIn("delivery", data["policies"])
         self.assertIn("returns", data["policies"])

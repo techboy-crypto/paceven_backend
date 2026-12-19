@@ -1,5 +1,5 @@
 """
-Django settings for DukaTech E-Commerce Backend.
+Django settings for Paceven E-Commerce Backend.
 """
 
 from datetime import timedelta
@@ -124,7 +124,7 @@ else:
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
-            "NAME": env("DB_NAME", default="dukatech"),
+            "NAME": env("DB_NAME", default="paceven"),
             "USER": env("DB_USER", default="postgres"),
             "PASSWORD": env("DB_PASSWORD", default=""),
             "HOST": env("DB_HOST", default="localhost"),
@@ -215,19 +215,19 @@ EMAIL_BACKEND = env(
     "EMAIL_BACKEND",
     default="django.core.mail.backends.console.EmailBackend",
 )
-DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="DukaTech <noreply@dukatech.co.ke>")
-STORE_SUPPORT_EMAIL = env("STORE_SUPPORT_EMAIL", default="hello@dukatech-store.example")
+DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="Paceven <noreply@paceven.co.ke>")
+STORE_SUPPORT_EMAIL = env("STORE_SUPPORT_EMAIL", default="hello@paceven.co.ke")
 
 # Payment Gateway Webhook Secret (HMAC-SHA256)
 PAYMENT_WEBHOOK_SECRET = env(
     "PAYMENT_WEBHOOK_SECRET",
-    default="dukatech-dev-webhook-secret",
+    default="paceven-dev-webhook-secret",
 )
 
 # OpenAPI / Swagger Docs
 SPECTACULAR_SETTINGS = {
-    "TITLE": "DukaTech Electronics API",
-    "DESCRIPTION": "REST API powering the DukaTech e-commerce storefront and admin back-office.",
+    "TITLE": "Paceven Electronics API",
+    "DESCRIPTION": "REST API powering the Paceven e-commerce storefront and admin back-office.",
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,

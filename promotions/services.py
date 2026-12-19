@@ -16,7 +16,7 @@ def validate_coupon_for_subtotal(*, coupon=None, code=None, subtotal=Decimal("0.
             raise ValidationError({"code": "Please enter a promo code."})
         coupon = Coupon.objects.filter(code__iexact=normalized).first()
         if not coupon:
-            raise ValidationError({"code": "Invalid promo code. Try DUKA10, SAVE500, or TECH2026."})
+            raise ValidationError({"code": "Invalid promo code. Try PACE10, SAVE500, or TECH2026."})
 
     current_time = now or timezone.now()
     if not coupon.is_active:

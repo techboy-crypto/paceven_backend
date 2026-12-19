@@ -136,14 +136,14 @@ class AccountsAuthAndProfileAPITests(APITestCase):
 
         patch_res = self.client.patch(
             self.profile_url,
-            {"first_name": "Amina-Updated", "phone": "+254 700 999 888", "company": "DukaTech"},
+            {"first_name": "Amina-Updated", "phone": "+254 700 999 888", "company": "Paceven"},
             format="json",
         )
         self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
         data = patch_res.json()["data"]
         self.assertEqual(data["first_name"], "Amina-Updated")
         self.assertEqual(data["phone"], "+254 700 999 888")
-        self.assertEqual(data["company"], "DukaTech")
+        self.assertEqual(data["company"], "Paceven")
 
     def test_verify_email_and_single_use_invalidation(self):
         self.client.post(self.register_url, self.valid_payload, format="json")

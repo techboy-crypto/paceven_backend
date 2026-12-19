@@ -18,7 +18,7 @@ def send_verification_email(user):
     token = email_verification_token_generator.make_token(user)
     try:
         send_mail(
-            subject="Verify your DukaTech account email",
+            subject="Verify your Paceven account email",
             message=(
                 f"Hello {user.first_name},\n\n"
                 f"Use the verification credentials below to verify your email:\n"
@@ -39,7 +39,7 @@ def send_password_reset_email(user):
     token = default_token_generator.make_token(user)
     try:
         send_mail(
-            subject="DukaTech password reset instructions",
+            subject="Paceven password reset instructions",
             message=(
                 f"Hello {user.first_name},\n\n"
                 f"Use the password reset credentials below:\n"

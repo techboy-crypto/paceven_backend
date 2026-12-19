@@ -27,7 +27,7 @@ BLOG_POSTS_SEED = [
         "category": "Buying Guides",
         "published_date": "2026-06-21",
         "read_time": "9 min read",
-        "author_name": "DukaTech Hardware Lab",
+        "author_name": "Paceven Hardware Lab",
         "image_filename": "blog-routers.jpg",
         "excerpt": (
             "Having reliable access to the internet is crucial for any modern work or home "
@@ -127,7 +127,7 @@ BLOG_POSTS_SEED = [
         "category": "Buying Guides",
         "published_date": "2025-07-15",
         "read_time": "7 min read",
-        "author_name": "DukaTech Hardware Lab",
+        "author_name": "Paceven Hardware Lab",
         "image_filename": "blog-office-net.jpg",
         "excerpt": (
             "From managed PoE switches and Cat6 patch panels to firewall gateways and battery "
@@ -157,7 +157,7 @@ BLOG_POSTS_SEED = [
         "category": "Buying Guides",
         "published_date": "2026-05-10",
         "read_time": "5 min read",
-        "author_name": "DukaTech Computing Team",
+        "author_name": "Paceven Computing Team",
         "image_filename": "prod-laptop-dell.jpg",
         "excerpt": (
             "Compare battery efficiency, integrated NPU AI acceleration, RAM upgradability, "
