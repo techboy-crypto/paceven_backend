@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 
 set -o errexit
@@ -11,5 +10,8 @@ python manage.py collectstatic --no-input
 
 echo "Applying database migrations..."
 python manage.py migrate
+
+echo "Synchronizing catalog products..."
+python manage.py sync_products --fail-on-error
 
 echo "Build completed successfully!"

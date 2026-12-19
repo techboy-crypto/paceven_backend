@@ -341,3 +341,151 @@ class CatalogPhase6CompareAPITests(APITestCase):
 
         res_bad_uuid = self.client.get(url, {"ids": "not-a-uuid"})
         self.assertEqual(res_bad_uuid.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class SyncProductsCommandTests(APITestCase):
+    """Verify idempotent deployment product sync, duplicate prevention, and error handling."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_phase3", "--images-dir", "__nonexistent__")
+
+    def test_sync_products_inserts_once_and_skips_existing_without_mutating(self):
+        from io import StringIO
+
+        out1 = StringIO()
+        call_command("sync_products", "--images-dir", "__nonexistent__", stdout=out1)
+        self.assertEqual(Product.objects.count(), 39)
+        self.assertIn("inserted=39, skipped=0, failed=0", out1.getvalue())
+
+        # Mutate an existing product & inventory as an admin would in production
+        sample = Product.objects.get(sku="DT-001051")
+        sample.price = Decimal("99999.00")
+        sample.save(update_fields=["price", "updated_at"])
+        sample.inventory.quantity_on_hand = 7
+        sample.inventory.save()
+
+        # Running again must skip all 39 and preserve existing production changes
+        out2 = StringIO()
+        call_command("sync_products", "--images-dir", "__nonexistent__", stdout=out2)
+        self.assertEqual(Product.objects.count(), 39)
+        self.assertIn("inserted=0, skipped=39, failed=0", out2.getvalue())
+
+        sample.refresh_from_db()
+        sample.inventory.refresh_from_db()
+        self.assertEqual(sample.price, Decimal("99999.00"))
+        self.assertEqual(sample.inventory.quantity_on_hand, 7)
+
+    def test_sync_products_duplicate_prevention_dry_run_and_error_handling(self):
+        import json
+        import tempfile
+        from io import StringIO
+        from pathlib import Path
+        from django.core.management.base import CommandError
+
+        call_command("sync_products", "--images-dir", "__nonexistent__")
+        existing = Product.objects.get(sku="DT-001051")
+
+        payload = [
+            # Duplicate by SKU
+            {
+                "sku": existing.sku,
+                "slug": "different-slug-dup-sku",
+                "name": "Duplicate SKU Product",
+                "brand": "ASUS",
+                "category": "computing",
+                "price": 12000,
+            },
+            # Duplicate by slug
+            {
+                "sku": "NEW-SKU-901",
+                "slug": existing.slug,
+                "name": "Duplicate Slug Product",
+                "brand": "ASUS",
+                "category": "computing",
+                "price": 12000,
+            },
+            # Duplicate by UUID
+            {
+                "id": str(existing.id),
+                "sku": "NEW-SKU-902",
+                "slug": "different-slug-dup-id",
+                "name": "Duplicate UUID Product",
+                "brand": "ASUS",
+                "category": "computing",
+                "price": 12000,
+            },
+            # Brand-new valid product
+            {
+                "sku": "PV-DEPLOY-001",
+                "slug": "paceven-deploy-sync-monitor",
+                "name": "Paceven Sync Test Monitor 27-Inch",
+                "brand": "Dell",
+                "category": "computing",
+                "subcategory": "monitors",
+                "price": 45000,
+            },
+            # Duplicate of the brand-new product within the same JSON batch
+            {
+                "sku": "PV-DEPLOY-001",
+                "slug": "paceven-deploy-sync-monitor",
+                "name": "Paceven Sync Test Monitor Duplicate",
+                "brand": "Dell",
+                "category": "computing",
+                "price": 45000,
+            },
+            # Invalid entry (unknown category)
+            {
+                "sku": "PV-BAD-001",
+                "slug": "paceven-bad-product",
+                "name": "Invalid Category Product",
+                "brand": "Dell",
+                "category": "nonexistent-category",
+                "price": 1000,
+            },
+        ]
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".json", encoding="utf-8", delete=False
+        ) as tmp:
+            json.dump(payload, tmp)
+            tmp_path = Path(tmp.name)
+
+        try:
+            # Dry run must not insert any rows
+            dry_out = StringIO()
+            dry_err = StringIO()
+            call_command(
+                "sync_products",
+                "--file",
+                str(tmp_path),
+                "--dry-run",
+                stdout=dry_out,
+                stderr=dry_err,
+            )
+            self.assertEqual(Product.objects.count(), 39)
+            self.assertIn("inserted=1, skipped=4, failed=1", dry_out.getvalue())
+
+            # Live run with --fail-on-error inserts the valid new one and raises after logging failure
+            live_out = StringIO()
+            live_err = StringIO()
+            with self.assertRaises(CommandError):
+                call_command(
+                    "sync_products",
+                    "--file",
+                    str(tmp_path),
+                    "--fail-on-error",
+                    "--images-dir",
+                    "__nonexistent__",
+                    stdout=live_out,
+                    stderr=live_err,
+                )
+
+            self.assertEqual(Product.objects.count(), 40)
+            self.assertTrue(Product.objects.filter(sku="PV-DEPLOY-001").exists())
+            self.assertFalse(Product.objects.filter(sku="PV-BAD-001").exists())
+            self.assertIn("PV-BAD-001", live_err.getvalue())
+            self.assertIn("inserted=1, skipped=4, failed=1", live_out.getvalue())
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
