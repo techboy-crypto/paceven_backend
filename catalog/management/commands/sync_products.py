@@ -5,7 +5,6 @@ import uuid
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
@@ -13,6 +12,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils.text import slugify
 
+from catalog.management.commands.seed_phase3 import resolve_images_dir as _resolve_images_dir
 from catalog.models import Brand, Category, Product, ProductImage
 from inventory.models import Inventory
 from promotions.models import Banner
@@ -20,9 +20,6 @@ from promotions.models import Banner
 logger = logging.getLogger(__name__)
 
 DEFAULT_SEED_JSON_PATH = Path(__file__).resolve().parent / "products_seed.json"
-DEFAULT_DEV_IMAGES_DIR = Path(
-    r"e:\Auroratech\dukatech-main\dukatech-main\public\images"
-)
 
 
 def _parse_optional_uuid(raw_value):
@@ -48,27 +45,6 @@ def _parse_decimal(raw_value, field_name, *, allow_none=False):
     if value < Decimal("0.00"):
         raise ValueError(f"Field '{field_name}' cannot be negative: {value}.")
     return value
-
-
-def _resolve_images_dir(explicit_dir):
-    """Resolve an existing product asset directory or return None in headless deploys."""
-    candidates = []
-    if explicit_dir:
-        candidates.append(Path(explicit_dir))
-    env_dir = os.environ.get("PRODUCT_IMAGES_DIR", "").strip()
-    if env_dir:
-        candidates.append(Path(env_dir))
-    candidates.extend(
-        [
-            Path(settings.BASE_DIR) / "catalog" / "assets" / "images",
-            Path(settings.BASE_DIR) / "media" / "seed_images",
-            DEFAULT_DEV_IMAGES_DIR,
-        ]
-    )
-    for path in candidates:
-        if path and path.is_dir():
-            return path
-    return None
 
 
 class Command(BaseCommand):
