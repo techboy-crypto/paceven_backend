@@ -489,3 +489,115 @@ class SyncProductsCommandTests(APITestCase):
         finally:
             tmp_path.unlink(missing_ok=True)
 
+
+class SeedCategoryImagesCommandTests(APITestCase):
+    """Verify idempotent shortcut category image seeding and API image URL generation."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_phase3", "--images-dir", "__nonexistent__")
+
+    def test_seed_category_images_attaches_all_8_and_updates_api(self):
+        import tempfile
+        from io import StringIO
+        from pathlib import Path
+        from django.test import override_settings
+
+        with tempfile.TemporaryDirectory() as media_dir:
+            with override_settings(MEDIA_ROOT=media_dir):
+                out = StringIO()
+                call_command("seed_category_images", "--fail-on-missing", stdout=out)
+                self.assertIn(
+                    "total=8, attached=8, skipped=0, missing_categories=0, missing_files=0",
+                    out.getvalue(),
+                )
+
+                response = self.client.get(reverse("catalog:category-shortcuts"))
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                data = response.json()["data"]
+                self.assertEqual(len(data), 8)
+                for item in data:
+                    self.assertIsNotNone(item["image"])
+                    self.assertIn("/media/categories/", item["image"])
+
+                laptops = Category.objects.get(slug="laptops")
+                self.assertTrue((Path(media_dir) / laptops.image.name).is_file())
+
+    def test_seed_category_images_dry_run_idempotency_repair_and_force(self):
+        import tempfile
+        from io import StringIO
+        from pathlib import Path
+        from django.core.files.base import ContentFile
+        from django.core.management.base import CommandError
+        from django.test import override_settings
+
+        with tempfile.TemporaryDirectory() as media_dir:
+            with override_settings(MEDIA_ROOT=media_dir):
+                # Dry run must not attach images
+                dry_out = StringIO()
+                call_command("seed_category_images", "--dry-run", "--fail-on-missing", stdout=dry_out)
+                self.assertIn("DRY-RUN", dry_out.getvalue())
+                self.assertIn("attached=8, skipped=0", dry_out.getvalue())
+                self.assertEqual(Category.objects.get(slug="laptops").image.name, "")
+
+                # Missing dir handling
+                warn_err = StringIO()
+                call_command("seed_category_images", "--images-dir", "__nonexistent__", stderr=warn_err)
+                self.assertIn("not found", warn_err.getvalue())
+                with self.assertRaises(CommandError):
+                    call_command(
+                        "seed_category_images",
+                        "--images-dir",
+                        "__nonexistent__",
+                        "--fail-on-missing",
+                        stderr=StringIO(),
+                    )
+
+                # Attach all 8, then verify re-run skips all 8
+                call_command("seed_category_images", "--fail-on-missing", stdout=StringIO())
+                rerun_out = StringIO()
+                call_command("seed_category_images", "--fail-on-missing", stdout=rerun_out)
+                self.assertIn("attached=0, skipped=8", rerun_out.getvalue())
+
+                # Custom admin upload must be preserved on normal run
+                laptops = Category.objects.get(slug="laptops")
+                laptops.image.save("custom-laptop.png", ContentFile(b"custom-bytes"), save=True)
+                custom_out = StringIO()
+                call_command("seed_category_images", "--fail-on-missing", stdout=custom_out)
+                laptops.refresh_from_db()
+                self.assertTrue(laptops.image.name.endswith("custom-laptop.png"))
+                self.assertIn("attached=0, skipped=8", custom_out.getvalue())
+
+                # Missing seed file on disk must be restored automatically
+                cameras = Category.objects.get(slug="cameras-photography")
+                camera_path = Path(media_dir) / cameras.image.name
+                camera_path.unlink()
+                repair_out = StringIO()
+                call_command("seed_category_images", "--fail-on-missing", stdout=repair_out)
+                self.assertTrue(camera_path.is_file())
+                self.assertIn("attached=1, skipped=7", repair_out.getvalue())
+
+                # --force replaces all 8, including custom upload
+                force_out = StringIO()
+                call_command("seed_category_images", "--force", "--fail-on-missing", stdout=force_out)
+                laptops.refresh_from_db()
+                self.assertEqual(laptops.image.name, "categories/cat-laptop.jpg")
+                self.assertIn("attached=8, skipped=0", force_out.getvalue())
+
+    def test_seed_category_images_bootstraps_empty_database(self):
+        import tempfile
+        from io import StringIO
+        from django.test import override_settings
+
+        Category.objects.all().delete()
+        with tempfile.TemporaryDirectory() as media_dir:
+            with override_settings(MEDIA_ROOT=media_dir):
+                out = StringIO()
+                call_command("seed_category_images", "--fail-on-missing", stdout=out)
+                self.assertIn("attached=8, skipped=0", out.getvalue())
+                self.assertEqual(
+                    Category.objects.filter(is_shortcut=True).exclude(image="").count(),
+                    8,
+                )
+
+

@@ -1,6 +1,8 @@
+import os
 from decimal import Decimal
 from pathlib import Path
 
+from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.management.base import BaseCommand
 from django.db import transaction
@@ -9,9 +11,33 @@ from django.utils.text import slugify
 from catalog.models import Brand, Category
 from promotions.models import Banner
 
+DEFAULT_ASSETS_IMAGES_DIR = Path(settings.BASE_DIR) / "catalog" / "assets" / "images"
 DEFAULT_FRONTEND_IMAGES_DIR = Path(
     r"e:\Auroratech\dukatech-main\dukatech-main\public\images"
 )
+
+
+def resolve_images_dir(explicit_dir=""):
+    """Resolve an image asset directory, honoring explicit overrides cleanly."""
+    if explicit_dir:
+        explicit_path = Path(explicit_dir)
+        return explicit_path if explicit_path.is_dir() else None
+
+    candidates = []
+    env_dir = os.environ.get("PRODUCT_IMAGES_DIR", "").strip()
+    if env_dir:
+        candidates.append(Path(env_dir))
+    candidates.extend(
+        [
+            DEFAULT_ASSETS_IMAGES_DIR,
+            Path(settings.BASE_DIR) / "media" / "seed_images",
+            DEFAULT_FRONTEND_IMAGES_DIR,
+        ]
+    )
+    for path in candidates:
+        if path and path.is_dir():
+            return path
+    return None
 
 CATEGORY_TREE = [
     {
@@ -465,16 +491,24 @@ BANNERS = [
 ]
 
 
-def _attach_image(instance, field_name, filename, images_dir):
-    """Attach an image from the frontend public/images folder if present and not yet saved."""
+def _attach_image(instance, field_name, filename, images_dir, *, overwrite=False):
+    """Attach an image from the assets folder when present and missing (or when overwrite=True)."""
     if not filename or not images_dir:
-        return
+        return False
+    source_path = Path(images_dir) / filename
+    if not source_path.is_file():
+        return False
     field = getattr(instance, field_name)
     if field and field.name:
-        return
-    source_path = Path(images_dir) / filename
-    if source_path.is_file():
-        field.save(filename, ContentFile(source_path.read_bytes()), save=True)
+        if not overwrite and (Path(field.name).name != filename or field.storage.exists(field.name)):
+            return False
+        if overwrite and field.storage.exists(field.name):
+            field.delete(save=False)
+    target_name = field.field.generate_filename(instance, filename)
+    if field.storage.exists(target_name):
+        field.storage.delete(target_name)
+    field.save(filename, ContentFile(source_path.read_bytes()), save=True)
+    return True
 
 
 class Command(BaseCommand):
@@ -483,15 +517,13 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument(
             "--images-dir",
-            default=str(DEFAULT_FRONTEND_IMAGES_DIR),
-            help="Path to directory containing frontend image assets.",
+            default="",
+            help="Optional path to directory containing image assets (defaults to catalog/assets/images).",
         )
 
     @transaction.atomic
     def handle(self, *args, **options):
-        images_dir = Path(options["images_dir"])
-        if not images_dir.is_dir():
-            images_dir = None
+        images_dir = resolve_images_dir(options["images_dir"])
 
         cat_count = 0
         for main_idx, main_data in enumerate(CATEGORY_TREE, start=1):
