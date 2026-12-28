@@ -1,0 +1,69 @@
+
+name: Deploy Paceven Backend
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/paceven.pem
+          chmod 600 ~/.ssh/paceven.pem
+          ssh-keyscan -H "${{ secrets.EC2_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Deploy Django backend
+        run: |
+          ssh -i ~/.ssh/paceven.pem \
+            ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }} << 'EOF'
+            
+            set -e
+
+            cd /home/ubuntu/paceven_backend
+
+            # Update source code
+            git pull origin main
+
+            # Activate Python environment
+            source .venv/bin/activate
+
+            # Install dependencies
+            pip install -r requirements.txt
+
+            # Backup SQLite database
+            if [ -f db.sqlite3 ]; then
+              cp db.sqlite3 "/home/ubuntu/db-backup-$(date +%Y%m%d-%H%M%S).sqlite3"
+            fi
+
+            # Apply database migrations
+            python manage.py migrate --noinput
+
+            # Collect static files
+            python manage.py collectstatic --noinput
+
+            # Update Nginx static files
+            sudo rsync -a --delete \
+              staticfiles/ /var/www/paceven-static/
+
+            sudo chown -R www-data:www-data /var/www/paceven-static
+            sudo chmod -R 755 /var/www/paceven-static
+
+            # Restart Gunicorn
+            sudo systemctl restart paceven
+
+            # Check service status
+            sudo systemctl is-active --quiet paceven
+
+            echo "Backend deployment successful!"
+
+          EOF
