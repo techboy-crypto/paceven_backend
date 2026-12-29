@@ -2,19 +2,17 @@
 """
 Idempotent WordPress / WooCommerce -> Paceven Django catalog migration script.
 
-Connects to the legacy WordPress/WooCommerce site, fetches all categories,
-brands, tags, products, variations, and original-quality images via the
-WooCommerce REST API (wc/v3), maps them onto Paceven's Django models, and
-safely inserts new records or updates changed records without creating
-duplicates.
+Maps WordPress/WooCommerce categories, brands, products, variations, stock,
+and original-quality images directly onto Paceven's existing Django models and
+fields without requiring extra database columns or frontend changes.
 
 Environment variables (read from process env or backend .env):
-  WP_BASE_URL           Base WordPress URL (e.g. https://.../website_96e29514)
-  WC_CONSUMER_KEY       Optional WooCommerce REST API consumer key
-  WC_CONSUMER_SECRET    Optional WooCommerce REST API consumer secret
-  WP_USERNAME           WordPress admin username/email (used with app or login password)
-  WP_APP_PASSWORD       Optional WordPress Application Password
-  WP_PASSWORD           WordPress login password (used for cookie + REST nonce auth)
+  WP_BASE_URL             Base WordPress URL (e.g. https://.../website_96e29514)
+  WC_CONSUMER_KEY         Optional WooCommerce REST API consumer key
+  WC_CONSUMER_SECRET      Optional WooCommerce REST API consumer secret
+  WP_USERNAME             WordPress admin username/email
+  WP_APP_PASSWORD         Optional WordPress Application Password
+  WP_PASSWORD             WordPress login password (cookie + REST nonce auth)
   WP_MIGRATION_LOCK_FILE  Optional custom lockfile path
   WP_MIGRATION_LOG_FILE   Optional custom log file path
 """
@@ -45,7 +43,6 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-# Ensure Django project root is importable when executed as a standalone script.
 BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
@@ -62,6 +59,7 @@ from django.db.models import Q  # noqa: E402
 from django.utils.text import slugify  # noqa: E402
 from PIL import Image, UnidentifiedImageError  # noqa: E402
 
+from catalog.management.commands.seed_phase3 import CATEGORY_TREE  # noqa: E402
 from catalog.models import (  # noqa: E402
     Brand,
     Category,
@@ -75,6 +73,7 @@ DEFAULT_WP_BASE_URL = "https://xig.wfv.mybluehost.me/website_96e29514"
 DEFAULT_LOG_PATH = BASE_DIR / "logs" / "wordpress_migration.log"
 DEFAULT_LOCK_PATH = BASE_DIR / "locks" / "wordpress_migration.lock"
 DEFAULT_EXPORT_PATH = BASE_DIR / "logs" / "wp_catalog_export.json"
+DEFAULT_STATE_PATH = BASE_DIR / "logs" / "wp_sync_state.json"
 
 BROWSER_HEADERS = {
     "User-Agent": (
@@ -85,6 +84,20 @@ BROWSER_HEADERS = {
     "Accept": "application/json, text/html, */*",
     "Accept-Language": "en-US,en;q=0.9",
 }
+
+
+def _collect_seed_category_slugs() -> set[str]:
+    slugs: set[str] = set()
+    for root in CATEGORY_TREE:
+        slugs.add(root["slug"])
+        for sub in root.get("subcategories", []):
+            slugs.add(sub["slug"])
+            for leaf in sub.get("items", []):
+                slugs.add(leaf["slug"])
+    return slugs
+
+
+SEED_CATEGORY_SLUGS = _collect_seed_category_slugs()
 
 
 class _HTMLContentExtractor(HTMLParser):
@@ -139,7 +152,7 @@ class _HTMLContentExtractor(HTMLParser):
 
 
 def extract_html_content(raw_html: str) -> tuple[str, list[str]]:
-    """Convert WooCommerce HTML fragments into clean text and unique list bullets."""
+    """Convert WooCommerce HTML fragments into clean plain text and unique list bullets."""
     if not raw_html:
         return "", []
     parser = _HTMLContentExtractor()
@@ -168,7 +181,6 @@ def parse_decimal(raw: Any, default: Decimal | None = Decimal("0.00")) -> Decima
     text = str(raw or "").strip()
     if not text:
         return default
-    # Strip currency symbols or commas if present.
     normalized = re.sub(r"[^0-9.\-]", "", text)
     if not normalized:
         return default
@@ -181,10 +193,9 @@ def parse_decimal(raw: Any, default: Decimal | None = Decimal("0.00")) -> Decima
     return value.quantize(Decimal("0.01"))
 
 
-def canonical_hash(payload: Any) -> str:
-    """Return deterministic SHA-256 hex digest for change detection."""
-    serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+def short_url_hash(url: str) -> str:
+    """Return compact 8-char SHA-256 token identifying an image source URL."""
+    return hashlib.sha256((url or "").encode("utf-8")).hexdigest()[:8]
 
 
 def safe_filename_from_url(url: str, fallback_stem: str = "image") -> str:
@@ -195,11 +206,11 @@ def safe_filename_from_url(url: str, fallback_stem: str = "image") -> str:
     ext = Path(raw_name).suffix.lower()
     if ext not in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}:
         ext = ".jpg"
-    return f"{stem[:80]}{ext}"
+    return f"{stem[:70]}{ext}"
 
 
 def validate_image_bytes(raw_bytes: bytes) -> bool:
-    """Verify downloaded bytes represent a real non-empty image via Pillow."""
+    """Verify downloaded bytes represent a valid non-empty image via Pillow."""
     if not raw_bytes or len(raw_bytes) < 64:
         return False
     try:
@@ -232,7 +243,9 @@ class MigrationLock:
 
         self._fh.seek(0)
         self._fh.truncate()
-        self._fh.write(f"pid={os.getpid()} started={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n".encode())
+        self._fh.write(
+            f"pid={os.getpid()} started={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n".encode()
+        )
         self._fh.flush()
         return self
 
@@ -385,11 +398,9 @@ class WordPressWooClient:
         )
 
     def _login_with_cookies(self):
-        # 1. Fetch wp-login.php so WordPress sets wordpress_test_cookie.
         login_url = f"{self.base_url}/wp-login.php"
         self._open_with_retry(urllib.request.Request(login_url, headers=BROWSER_HEADERS))
 
-        # 2. Submit credentials.
         payload = urllib.parse.urlencode(
             {
                 "log": self.username,
@@ -408,11 +419,8 @@ class WordPressWooClient:
         resp_url, body = self._open_with_retry(req)
         decoded = body.decode("utf-8", "replace")
         if "login_error" in decoded or ("wp-login.php" in resp_url and "wp-admin" not in resp_url):
-            raise RuntimeError(
-                "WordPress admin login failed. Verify WP_USERNAME and WP_PASSWORD."
-            )
+            raise RuntimeError("WordPress admin login failed. Verify WP_USERNAME and WP_PASSWORD.")
 
-        # 3. Acquire fresh REST API nonce.
         nonce_url = f"{self.base_url}/wp-admin/admin-ajax.php?action=rest-nonce"
         _, nonce_raw = self._open_with_retry(urllib.request.Request(nonce_url, headers=BROWSER_HEADERS))
         nonce = nonce_raw.decode("utf-8", "replace").strip()
@@ -630,7 +638,7 @@ def allocate_unique_sku(base_sku: str, wp_id: int, exclude_pk=None) -> str:
 
 
 class WordPressCatalogMigrator:
-    """Orchestrates idempotent extraction, transformation, image sync, and DB upsert."""
+    """Orchestrates idempotent WordPress sync directly onto existing Django models & fields."""
 
     def __init__(
         self,
@@ -641,6 +649,7 @@ class WordPressCatalogMigrator:
         skip_images: bool = False,
         limit: int | None = None,
         export_path: Path | None = DEFAULT_EXPORT_PATH,
+        state_path: Path | None = DEFAULT_STATE_PATH,
     ):
         self.client = client
         self.logger = logger
@@ -648,12 +657,41 @@ class WordPressCatalogMigrator:
         self.skip_images = skip_images
         self.limit = limit
         self.export_path = export_path
+        self.state_path = state_path
         self.stats = MigrationStats()
 
+        self._sync_state: dict[str, dict[str, Any]] = self._load_sync_state()
         self._wp_cat_map: dict[int, Category] = {}
         self._brands_by_slug: dict[str, Brand] = {}
         self._brands_by_lower_name: dict[str, Brand] = {}
-        self._brands_by_wp_id: dict[int, Brand] = {}
+
+    def _load_sync_state(self) -> dict[str, dict[str, Any]]:
+        empty = {"categories": {}, "brands": {}, "products": {}}
+        if not self.state_path or not self.state_path.is_file():
+            return empty
+        try:
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    "categories": dict(data.get("categories") or {}),
+                    "brands": dict(data.get("brands") or {}),
+                    "products": dict(data.get("products") or {}),
+                }
+        except (OSError, json.JSONDecodeError) as exc:
+            self.logger.warning("Ignoring unreadable sync state %s: %s", self.state_path, exc)
+        return empty
+
+    def _save_sync_state(self):
+        if not self.state_path or self.dry_run:
+            return
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            self.state_path.write_text(
+                json.dumps(self._sync_state, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.logger.warning("Could not persist sync state %s: %s", self.state_path, exc)
 
     def run(self) -> MigrationStats:
         start = time.monotonic()
@@ -681,15 +719,13 @@ class WordPressCatalogMigrator:
             len(wp_products),
         )
 
-        # Fetch variations for variable products (if any).
         variations_by_product: dict[int, list[dict[str, Any]]] = {}
         for prod in wp_products:
             if prod.get("type") == "variable" and prod.get("variations"):
                 try:
-                    vars_list = self.client.fetch_all_paginated(
+                    variations_by_product[int(prod["id"])] = self.client.fetch_all_paginated(
                         f"/wp-json/wc/v3/products/{prod['id']}/variations"
                     )
-                    variations_by_product[int(prod["id"])] = vars_list
                 except Exception as exc:
                     self.logger.warning(
                         "Failed fetching variations for wp_id=%s: %s", prod.get("id"), exc
@@ -702,6 +738,7 @@ class WordPressCatalogMigrator:
         self._sync_brands(wp_brands)
         self._sync_categories(wp_categories)
         self._sync_products(wp_products, variations_by_product)
+        self._save_sync_state()
 
         self.stats.duration_seconds = time.monotonic() - start
         return self.stats
@@ -749,8 +786,6 @@ class WordPressCatalogMigrator:
         for b in Brand.objects.all():
             self._brands_by_slug[b.slug] = b
             self._brands_by_lower_name[b.name.lower()] = b
-            if b.wp_id is not None:
-                self._brands_by_wp_id[b.wp_id] = b
 
     def _sync_brands(self, wp_brands: list[dict[str, Any]]):
         for raw_brand in wp_brands:
@@ -759,12 +794,13 @@ class WordPressCatalogMigrator:
             if not name:
                 continue
             slug = slugify(raw_brand.get("slug") or name)[:130] or f"wp-brand-{wp_id}"
+            state_entry = self._sync_state["brands"].get(str(wp_id), {})
 
-            brand = (
-                self._brands_by_wp_id.get(wp_id)
-                or self._brands_by_slug.get(slug)
-                or self._brands_by_lower_name.get(name.lower())
-            )
+            brand = None
+            if state_entry.get("id"):
+                brand = Brand.objects.filter(pk=state_entry["id"]).first()
+            if brand is None:
+                brand = self._brands_by_slug.get(slug) or self._brands_by_lower_name.get(name.lower())
 
             img_info = raw_brand.get("image") if isinstance(raw_brand.get("image"), dict) else None
             img_url = str(img_info.get("src") or "").strip() if img_info else ""
@@ -774,22 +810,20 @@ class WordPressCatalogMigrator:
                     self.stats.brands_inserted += 1
                     continue
                 unique_slug = allocate_unique_slug(Brand, slug, wp_id, 130)
-                brand = Brand.objects.create(
-                    wp_id=wp_id,
-                    name=name,
-                    slug=unique_slug,
-                    is_active=True,
+                brand = Brand.objects.create(name=name, slug=unique_slug, is_active=True)
+                self._attach_single_field_image(
+                    brand,
+                    "logo",
+                    img_url,
+                    f"brand-{unique_slug}-wpi{wp_id}-{short_url_hash(img_url)}",
+                    is_brand=True,
                 )
-                self._attach_single_field_image(brand, "logo", img_url, f"brand-{unique_slug}", is_brand=True)
                 self._brands_by_slug[brand.slug] = brand
                 self._brands_by_lower_name[brand.name.lower()] = brand
-                self._brands_by_wp_id[wp_id] = brand
+                self._sync_state["brands"][str(wp_id)] = {"id": str(brand.id), "slug": brand.slug}
                 self.stats.brands_inserted += 1
             else:
                 changed_fields: list[str] = []
-                if brand.wp_id != wp_id:
-                    brand.wp_id = wp_id
-                    changed_fields.append("wp_id")
                 if brand.name != name and not Brand.objects.filter(name=name).exclude(pk=brand.pk).exists():
                     brand.name = name
                     changed_fields.append("name")
@@ -799,9 +833,15 @@ class WordPressCatalogMigrator:
                 elif changed_fields:
                     self.stats.brands_updated += 1
                 if not self.dry_run and img_url and (not brand.logo or not brand.logo.storage.exists(brand.logo.name)):
-                    self._attach_single_field_image(brand, "logo", img_url, f"brand-{brand.slug}", is_brand=True)
-                self._brands_by_wp_id[wp_id] = brand
+                    self._attach_single_field_image(
+                        brand,
+                        "logo",
+                        img_url,
+                        f"brand-{brand.slug}-wpi{wp_id}-{short_url_hash(img_url)}",
+                        is_brand=True,
+                    )
                 self._brands_by_lower_name[brand.name.lower()] = brand
+                self._sync_state["brands"][str(wp_id)] = {"id": str(brand.id), "slug": brand.slug}
 
     def _sync_categories(self, wp_categories: list[dict[str, Any]]):
         ordered = order_wp_categories(wp_categories)
@@ -822,34 +862,26 @@ class WordPressCatalogMigrator:
         raw_slug = str(raw_cat.get("slug") or slugify(name) or f"wp-cat-{wp_id}").strip()
         desc_text, _ = extract_html_content(raw_cat.get("description") or "")
         description = clean_text(desc_text) if desc_text else ""
+        sort_order = int(raw_cat.get("menu_order") or 0)
 
         img_info = raw_cat.get("image") if isinstance(raw_cat.get("image"), dict) else None
         wp_img_id = int(img_info["id"]) if img_info and img_info.get("id") else None
         wp_img_url = str(img_info.get("src") or "").strip() if img_info else ""
+        img_token = f"wpi{wp_img_id or 0}-{short_url_hash(wp_img_url)}" if wp_img_url else ""
 
         parent_obj = self._wp_cat_map.get(wp_parent_id) if wp_parent_id > 0 else None
+        state_entry = self._sync_state["categories"].get(str(wp_id), {})
 
-        existing = Category.objects.filter(wp_id=wp_id).first()
-        matched_unlinked_seed = False
+        existing = None
+        if state_entry.get("id"):
+            existing = Category.objects.filter(pk=state_entry["id"]).first()
         if existing is None:
-            candidate = Category.objects.filter(slug=raw_slug, wp_id__isnull=True).first()
-            if candidate is not None:
-                existing = candidate
-                matched_unlinked_seed = True
-
-        wp_meta = {
-            "count": int(raw_cat.get("count") or 0),
-            "display": str(raw_cat.get("display") or "default"),
-            "menu_order": int(raw_cat.get("menu_order") or 0),
-            "seed_preserved": bool(
-                matched_unlinked_seed or (existing and existing.wp_metadata.get("seed_preserved"))
-            ),
-        }
+            existing = Category.objects.filter(slug=raw_slug).first()
 
         if existing is None:
             if self.dry_run:
                 self.stats.categories_inserted += 1
-                self._wp_cat_map[wp_id] = Category(name=name, slug=raw_slug, parent=parent_obj, wp_id=wp_id)
+                self._wp_cat_map[wp_id] = Category(name=name, slug=raw_slug, parent=parent_obj)
                 return
 
             unique_slug = allocate_unique_slug(Category, raw_slug, wp_id, 160)
@@ -859,59 +891,53 @@ class WordPressCatalogMigrator:
                     name=name,
                     slug=unique_slug,
                     description=description,
-                    sort_order=int(raw_cat.get("menu_order") or 0),
+                    sort_order=sort_order,
                     is_active=True,
-                    wp_id=wp_id,
-                    wp_parent_id=wp_parent_id or None,
-                    wp_image_id=wp_img_id,
-                    wp_image_url=wp_img_url[:500],
-                    wp_metadata=wp_meta,
                 )
                 if wp_img_url:
                     self._attach_single_field_image(
                         cat,
                         "image",
                         wp_img_url,
-                        f"cat-{unique_slug}-{wp_id}",
+                        f"cat-{unique_slug}-{img_token}",
                         is_category=True,
                     )
             self._wp_cat_map[wp_id] = cat
+            self._sync_state["categories"][str(wp_id)] = {"id": str(cat.id), "slug": cat.slug}
             self.stats.categories_inserted += 1
             return
 
-        # Existing category update check
-        preserve_seed_structure = bool(wp_meta["seed_preserved"])
-        new_parent = existing.parent if (preserve_seed_structure and existing.parent_id is not None) else parent_obj
-        new_desc = existing.description if (preserve_seed_structure and existing.description) else description
-        new_name = existing.name if preserve_seed_structure else name
-        new_sort_order = existing.sort_order if preserve_seed_structure else int(raw_cat.get("menu_order") or 0)
+        # Existing category: preserve original Paceven seed shortcuts & seeded tree relationships.
+        is_seed_cat = existing.is_shortcut or existing.slug in SEED_CATEGORY_SLUGS
+        new_parent = existing.parent if (is_seed_cat and existing.parent_id is not None) else parent_obj
+        new_name = existing.name if is_seed_cat else name
+        new_desc = existing.description if (is_seed_cat and existing.description) else description
+        new_sort_order = existing.sort_order if is_seed_cat else sort_order
 
         needs_image_sync = bool(
             wp_img_url
+            and not (is_seed_cat and existing.image and existing.image.name)
             and (
-                existing.wp_image_url != wp_img_url[:500]
-                or existing.wp_image_id != wp_img_id
-                or not existing.image
+                not existing.image
+                or not existing.image.name
+                or img_token not in Path(existing.image.name).name
                 or not existing.image.storage.exists(existing.image.name)
             )
-            and not (preserve_seed_structure and existing.image and existing.image.name)
         )
 
         has_changes = any(
             [
-                existing.wp_id != wp_id,
-                existing.wp_parent_id != (wp_parent_id or None),
                 existing.parent_id != (new_parent.pk if new_parent else None),
                 existing.name != new_name,
                 existing.description != new_desc,
                 existing.sort_order != new_sort_order,
-                existing.wp_metadata != wp_meta,
                 needs_image_sync,
             ]
         )
 
         if not has_changes:
             self._wp_cat_map[wp_id] = existing
+            self._sync_state["categories"][str(wp_id)] = {"id": str(existing.id), "slug": existing.slug}
             self.stats.categories_skipped += 1
             return
 
@@ -921,27 +947,22 @@ class WordPressCatalogMigrator:
             return
 
         with transaction.atomic():
-            existing.wp_id = wp_id
-            existing.wp_parent_id = wp_parent_id or None
             existing.parent = new_parent
             existing.name = new_name
             existing.description = new_desc
             existing.sort_order = new_sort_order
-            existing.wp_metadata = wp_meta
-            if needs_image_sync:
-                existing.wp_image_id = wp_img_id
-                existing.wp_image_url = wp_img_url[:500]
             existing.save()
             if needs_image_sync:
                 self._attach_single_field_image(
                     existing,
                     "image",
                     wp_img_url,
-                    f"cat-{existing.slug}-{wp_id}",
+                    f"cat-{existing.slug}-{img_token}",
                     is_category=True,
                 )
 
         self._wp_cat_map[wp_id] = existing
+        self._sync_state["categories"][str(wp_id)] = {"id": str(existing.id), "slug": existing.slug}
         self.stats.categories_updated += 1
 
     def _attach_single_field_image(
@@ -976,35 +997,27 @@ class WordPressCatalogMigrator:
         wp_brands = raw_prod.get("brands") or []
         if wp_brands and isinstance(wp_brands[0], dict):
             b_data = wp_brands[0]
-            b_wp_id = int(b_data["id"]) if b_data.get("id") else None
+            b_wp_id = int(b_data["id"]) if b_data.get("id") else 0
             b_name = clean_text(b_data.get("name"), max_len=120)
             b_slug = slugify(b_data.get("slug") or b_name)[:130]
-            brand = (
-                (self._brands_by_wp_id.get(b_wp_id) if b_wp_id else None)
-                or self._brands_by_slug.get(b_slug)
-                or self._brands_by_lower_name.get(b_name.lower())
-            )
+            brand = self._brands_by_slug.get(b_slug) or self._brands_by_lower_name.get(b_name.lower())
             if brand is not None:
                 return brand
             if b_name:
                 if self.dry_run:
                     return Brand(name=b_name, slug=b_slug or "generic")
                 unique_slug = allocate_unique_slug(Brand, b_slug or b_name, b_wp_id or raw_prod["id"], 130)
-                brand = Brand.objects.create(name=b_name, slug=unique_slug, wp_id=b_wp_id, is_active=True)
+                brand = Brand.objects.create(name=b_name, slug=unique_slug, is_active=True)
                 self._brands_by_slug[brand.slug] = brand
                 self._brands_by_lower_name[brand.name.lower()] = brand
-                if b_wp_id:
-                    self._brands_by_wp_id[b_wp_id] = brand
                 self.stats.brands_inserted += 1
                 return brand
 
-        # Infer from tags matching known brand names (e.g. Poly headset tagged "HP")
         for tag in raw_prod.get("tags") or []:
             tag_name = clean_text(tag.get("name")).lower()
             if tag_name in self._brands_by_lower_name:
                 return self._brands_by_lower_name[tag_name]
 
-        # Infer from product title first token (e.g. "HP EliteBook ...")
         prod_name = clean_text(raw_prod.get("name"))
         if prod_name:
             first_word = prod_name.split()[0].lower()
@@ -1078,26 +1091,43 @@ class WordPressCatalogMigrator:
         wp_products: list[dict[str, Any]],
         variations_by_product: dict[int, list[dict[str, Any]]],
     ):
-        # Pre-index existing WP-linked products and compute candidate image URLs needing download.
-        existing_by_wp_id = {
-            p.wp_id: p
-            for p in Product.objects.filter(wp_id__isnull=False)
+        existing_by_sku: dict[str, Product] = {}
+        existing_by_slug: dict[str, Product] = {}
+        existing_by_pk: dict[str, Product] = {}
+        for p in (
+            Product.objects.all()
             .select_related("category", "subcategory", "leaf_category", "brand", "inventory")
-            .prefetch_related("images")
-        }
+            .prefetch_related("images", "variants__inventory")
+        ):
+            existing_by_sku[p.sku] = p
+            existing_by_slug[p.slug] = p
+            existing_by_pk[str(p.id)] = p
 
-        # Prefetch image bytes concurrently for new or changed products whose images aren't cached on disk yet.
+        # Pre-resolve matches & desired fields cleanly before concurrent image prefetch.
+        plans: list[tuple[dict[str, Any], Product | None, dict[str, Any], list[dict[str, Any]]]] = []
+        for raw_prod in wp_products:
+            wp_id = int(raw_prod["id"])
+            existing = self._find_existing_product(
+                raw_prod,
+                existing_by_pk=existing_by_pk,
+                existing_by_sku=existing_by_sku,
+                existing_by_slug=existing_by_slug,
+            )
+            fields = self._transform_product_fields(raw_prod, existing)
+            plans.append((raw_prod, existing, fields, variations_by_product.get(wp_id, [])))
+
         if not self.dry_run and not self.skip_images:
-            self._prefetch_missing_product_images(wp_products, variations_by_product, existing_by_wp_id)
+            self._prefetch_missing_product_images(plans)
 
-        total = len(wp_products)
-        for idx, raw_prod in enumerate(wp_products, start=1):
+        total = len(plans)
+        for idx, (raw_prod, existing, fields, variations) in enumerate(plans, start=1):
             wp_id = int(raw_prod["id"])
             try:
                 self._upsert_product(
                     raw_prod=raw_prod,
-                    variations=variations_by_product.get(wp_id, []),
-                    existing_by_wp_id=existing_by_wp_id,
+                    existing=existing,
+                    fields=fields,
+                    variations=variations,
                     index=idx,
                     total=total,
                 )
@@ -1107,35 +1137,102 @@ class WordPressCatalogMigrator:
                 self.logger.exception(msg)
                 self.stats.errors.append(msg)
 
+    def _find_existing_product(
+        self,
+        raw_prod: dict[str, Any],
+        *,
+        existing_by_pk: dict[str, Product],
+        existing_by_sku: dict[str, Product],
+        existing_by_slug: dict[str, Product],
+    ) -> Product | None:
+        wp_id = int(raw_prod["id"])
+        state_entry = self._sync_state["products"].get(str(wp_id), {})
+        if state_entry.get("id") and state_entry["id"] in existing_by_pk:
+            return existing_by_pk[state_entry["id"]]
+
+        raw_sku = clean_text(raw_prod.get("sku"), max_len=64)
+        if raw_sku and raw_sku in existing_by_sku:
+            return existing_by_sku[raw_sku]
+
+        fallback_sku = f"WP-{wp_id}"
+        if fallback_sku in existing_by_sku:
+            return existing_by_sku[fallback_sku]
+
+        raw_slug = str(raw_prod.get("slug") or "").strip()
+        if raw_slug and raw_slug in existing_by_slug:
+            candidate = existing_by_slug[raw_slug]
+            if not raw_sku or candidate.sku == raw_sku or candidate.sku.startswith("WP-"):
+                return candidate
+
+        return None
+
+    def _match_existing_product_image(
+        self,
+        existing_imgs: list[ProductImage],
+        wp_img_id: int | None,
+        src_url: str,
+        sort_idx: int,
+    ) -> ProductImage | None:
+        """Match an existing ProductImage cleanly by URL token or deterministic filename."""
+        token = f"wpi{wp_img_id or 0}-{short_url_hash(src_url)}"
+        filename = safe_filename_from_url(src_url)
+        for img in existing_imgs:
+            name = Path(img.image.name).name if img.image and img.image.name else ""
+            if token in name:
+                return img
+        for img in existing_imgs:
+            name = Path(img.image.name).name if img.image and img.image.name else ""
+            if img.sort_order == sort_idx and filename and name.endswith(filename):
+                return img
+        return None
+
+    def _images_need_sync(self, existing: Product | None, wp_images: list[dict[str, Any]]) -> bool:
+        if self.skip_images:
+            return False
+        if existing is None:
+            return bool(wp_images)
+
+        existing_imgs = list(existing.images.all())
+        valid_wp_imgs = [im for im in wp_images if str(im.get("src") or "").strip()]
+        if len(existing_imgs) != len(valid_wp_imgs):
+            return True
+
+        for idx, img_meta in enumerate(valid_wp_imgs):
+            wp_img_id = int(img_meta["id"]) if img_meta.get("id") else None
+            src_url = str(img_meta.get("src") or "").strip()
+            alt_text = clean_text(img_meta.get("alt") or existing.name, max_len=255)
+            matched = self._match_existing_product_image(existing_imgs, wp_img_id, src_url, idx)
+            if (
+                matched is None
+                or not matched.image
+                or not matched.image.name
+                or not matched.image.storage.exists(matched.image.name)
+                or matched.is_primary != (idx == 0)
+                or matched.sort_order != idx
+                or matched.alt_text != alt_text
+            ):
+                return True
+        return False
+
     def _prefetch_missing_product_images(
         self,
-        wp_products: list[dict[str, Any]],
-        variations_by_product: dict[int, list[dict[str, Any]]],
-        existing_by_wp_id: dict[int, Product],
+        plans: list[tuple[dict[str, Any], Product | None, dict[str, Any], list[dict[str, Any]]]],
     ):
         urls_needed: list[str] = []
         seen_urls: set[str] = set()
-        for raw_prod in wp_products:
-            wp_id = int(raw_prod["id"])
-            existing = existing_by_wp_id.get(wp_id)
-            if existing is not None:
-                payload_hash = self._compute_product_hash(raw_prod, variations_by_product.get(wp_id, []))
-                if existing.wp_source_hash == payload_hash and self._product_images_intact(existing):
-                    continue
-                existing_urls = {
-                    img.wp_source_url: img
-                    for img in existing.images.all()
-                    if img.wp_source_url
-                }
-            else:
-                existing_urls = {}
-
-            for img_meta in raw_prod.get("images") or []:
+        for raw_prod, existing, _, _ in plans:
+            existing_imgs = list(existing.images.all()) if existing else []
+            for idx, img_meta in enumerate(raw_prod.get("images") or []):
                 url = str(img_meta.get("src") or "").strip()
                 if not url or url in seen_urls:
                     continue
-                existing_img = existing_urls.get(url)
-                if existing_img and existing_img.image and existing_img.image.storage.exists(existing_img.image.name):
+                wp_img_id = int(img_meta["id"]) if img_meta.get("id") else None
+                matched = (
+                    self._match_existing_product_image(existing_imgs, wp_img_id, url, idx)
+                    if existing is not None
+                    else None
+                )
+                if matched and matched.image and matched.image.name and matched.image.storage.exists(matched.image.name):
                     continue
                 seen_urls.add(url)
                 urls_needed.append(url)
@@ -1154,69 +1251,9 @@ class WordPressCatalogMigrator:
         with ThreadPoolExecutor(max_workers=6) as pool:
             list(pool.map(_fetch_safe, urls_needed))
 
-    def _product_images_intact(self, product: Product) -> bool:
-        imgs = list(product.images.all())
-        if not imgs:
-            return True
-        return all(bool(img.image and img.image.name and img.image.storage.exists(img.image.name)) for img in imgs)
-
-    def _compute_product_hash(
-        self,
-        raw_prod: dict[str, Any],
-        variations: list[dict[str, Any]],
-    ) -> str:
-        canonical = {
-            "id": raw_prod.get("id"),
-            "name": raw_prod.get("name"),
-            "slug": raw_prod.get("slug"),
-            "type": raw_prod.get("type"),
-            "status": raw_prod.get("status"),
-            "catalog_visibility": raw_prod.get("catalog_visibility"),
-            "featured": bool(raw_prod.get("featured")),
-            "description": raw_prod.get("description"),
-            "short_description": raw_prod.get("short_description"),
-            "sku": raw_prod.get("sku"),
-            "price": raw_prod.get("price"),
-            "regular_price": raw_prod.get("regular_price"),
-            "sale_price": raw_prod.get("sale_price"),
-            "manage_stock": bool(raw_prod.get("manage_stock")),
-            "stock_quantity": raw_prod.get("stock_quantity"),
-            "stock_status": raw_prod.get("stock_status"),
-            "low_stock_amount": raw_prod.get("low_stock_amount"),
-            "average_rating": raw_prod.get("average_rating"),
-            "rating_count": raw_prod.get("rating_count"),
-            "total_sales": raw_prod.get("total_sales"),
-            "weight": raw_prod.get("weight"),
-            "dimensions": raw_prod.get("dimensions"),
-            "categories": [c.get("id") for c in (raw_prod.get("categories") or [])],
-            "brands": [b.get("id") for b in (raw_prod.get("brands") or [])],
-            "tags": [t.get("name") for t in (raw_prod.get("tags") or [])],
-            "attributes": raw_prod.get("attributes") or [],
-            "images": [
-                {"id": i.get("id"), "src": i.get("src"), "alt": i.get("alt")}
-                for i in (raw_prod.get("images") or [])
-            ],
-            "variations": [
-                {
-                    "id": v.get("id"),
-                    "sku": v.get("sku"),
-                    "price": v.get("price"),
-                    "regular_price": v.get("regular_price"),
-                    "sale_price": v.get("sale_price"),
-                    "stock_status": v.get("stock_status"),
-                    "stock_quantity": v.get("stock_quantity"),
-                    "manage_stock": v.get("manage_stock"),
-                    "attributes": v.get("attributes"),
-                }
-                for v in variations
-            ],
-        }
-        return canonical_hash(canonical)
-
     def _transform_product_fields(
         self,
         raw_prod: dict[str, Any],
-        variations: list[dict[str, Any]],
         existing: Product | None,
     ) -> dict[str, Any]:
         wp_id = int(raw_prod["id"])
@@ -1231,7 +1268,10 @@ class WordPressCatalogMigrator:
 
         raw_sku = clean_text(raw_prod.get("sku"), max_len=64)
         if existing and existing.sku and (not raw_sku or existing.sku == raw_sku or existing.sku.startswith(f"WP-{wp_id}")):
-            sku = raw_sku if (raw_sku and not Product.objects.filter(sku=raw_sku).exclude(pk=exclude_pk).exists()) else existing.sku
+            if raw_sku and not Product.objects.filter(sku=raw_sku).exclude(pk=exclude_pk).exists():
+                sku = raw_sku
+            else:
+                sku = existing.sku
         else:
             sku = allocate_unique_sku(raw_sku, wp_id, exclude_pk=exclude_pk)
 
@@ -1262,7 +1302,6 @@ class WordPressCatalogMigrator:
             short_text = full_text[:320].rstrip()
         highlights = (short_bullets or full_bullets)[:12]
 
-        # Build structured specs from WooCommerce attributes & physical fields
         specs: dict[str, str] = {}
         for attr in raw_prod.get("attributes") or []:
             attr_name = clean_text(attr.get("name"))
@@ -1275,8 +1314,10 @@ class WordPressCatalogMigrator:
             specs.setdefault("Weight", clean_text(raw_prod.get("weight")))
         dims = raw_prod.get("dimensions") or {}
         if isinstance(dims, dict) and any(str(dims.get(k) or "").strip() for k in ("length", "width", "height")):
-            dim_parts = [f"{dims.get('length') or '0'} x {dims.get('width') or '0'} x {dims.get('height') or '0'}"]
-            specs.setdefault("Dimensions", dim_parts[0])
+            specs.setdefault(
+                "Dimensions",
+                f"{dims.get('length') or '0'} x {dims.get('width') or '0'} x {dims.get('height') or '0'}",
+            )
 
         brand = self._resolve_product_brand(raw_prod)
         category, subcategory, leaf_category = self._resolve_category_hierarchy(raw_prod)
@@ -1289,34 +1330,10 @@ class WordPressCatalogMigrator:
         if rating > Decimal("5.00"):
             rating = Decimal("5.00")
 
-        tags_clean = [clean_text(t.get("name")) for t in (raw_prod.get("tags") or []) if clean_text(t.get("name"))]
         total_sales = int(raw_prod.get("total_sales") or 0)
         is_featured = bool(raw_prod.get("featured"))
 
-        meta_clean = {
-            "permalink": str(raw_prod.get("permalink") or ""),
-            "catalog_visibility": visibility,
-            "on_sale": bool(raw_prod.get("on_sale")),
-            "total_sales": total_sales,
-            "stock_status": str(raw_prod.get("stock_status") or "instock"),
-            "manage_stock": bool(raw_prod.get("manage_stock")),
-            "stock_quantity": raw_prod.get("stock_quantity"),
-            "backorders": str(raw_prod.get("backorders") or "no"),
-            "categories": [
-                {"id": c.get("id"), "name": clean_text(c.get("name")), "slug": c.get("slug")}
-                for c in (raw_prod.get("categories") or [])
-            ],
-            "date_created_gmt": raw_prod.get("date_created_gmt"),
-            "date_modified_gmt": raw_prod.get("date_modified_gmt"),
-            "meta_data": [
-                {"key": m.get("key"), "value": m.get("value")}
-                for m in (raw_prod.get("meta_data") or [])
-                if m.get("key") and not str(m.get("key")).startswith("_")
-            ][:30],
-        }
-
         return {
-            "wp_id": wp_id,
             "category": category,
             "subcategory": subcategory,
             "leaf_category": leaf_category,
@@ -1336,67 +1353,106 @@ class WordPressCatalogMigrator:
             "rating": rating,
             "review_count": int(raw_prod.get("rating_count") or 0),
             "is_active": is_active,
-            "wp_status": wp_status[:32],
-            "wp_type": str(raw_prod.get("type") or "simple")[:32],
-            "wp_tags": tags_clean,
-            "wp_attributes": raw_prod.get("attributes") or [],
-            "wp_metadata": meta_clean,
-            "wp_source_hash": self._compute_product_hash(raw_prod, variations),
         }
 
-    def _find_existing_product(self, raw_prod: dict[str, Any], existing_by_wp_id: dict[int, Product]) -> Product | None:
-        wp_id = int(raw_prod["id"])
-        if wp_id in existing_by_wp_id:
-            return existing_by_wp_id[wp_id]
+    def _desired_inventory(self, raw_prod: dict[str, Any]) -> tuple[int, int]:
+        manage_stock = bool(raw_prod.get("manage_stock"))
+        stock_qty = raw_prod.get("stock_quantity")
+        stock_status = str(raw_prod.get("stock_status") or "instock").lower()
+        low_threshold = raw_prod.get("low_stock_amount")
+        threshold = max(1, int(low_threshold)) if low_threshold is not None else 5
 
-        raw_sku = clean_text(raw_prod.get("sku"), max_len=64)
-        raw_slug = str(raw_prod.get("slug") or "").strip()
+        if manage_stock and stock_qty is not None:
+            desired_qty = max(0, int(stock_qty))
+        elif stock_status == "outofstock":
+            desired_qty = 0
+        elif stock_status == "onbackorder":
+            desired_qty = 3
+        else:
+            desired_qty = 20
+        return desired_qty, threshold
 
-        if raw_sku:
-            by_sku = Product.objects.filter(sku=raw_sku, wp_id__isnull=True).first()
-            if by_sku is not None:
-                return by_sku
+    def _product_has_changes(
+        self,
+        existing: Product,
+        fields: dict[str, Any],
+        raw_prod: dict[str, Any],
+        variations: list[dict[str, Any]],
+    ) -> bool:
+        fk_checks = [
+            existing.category_id != fields["category"].pk,
+            existing.subcategory_id != (fields["subcategory"].pk if fields["subcategory"] else None),
+            existing.leaf_category_id != (fields["leaf_category"].pk if fields["leaf_category"] else None),
+            existing.brand_id != fields["brand"].pk,
+        ]
+        scalar_keys = (
+            "name",
+            "slug",
+            "sku",
+            "model_number",
+            "price",
+            "previous_price",
+            "short_description",
+            "full_description",
+            "specs",
+            "highlights",
+            "is_popular",
+            "is_bestseller",
+            "rating",
+            "review_count",
+            "is_active",
+        )
+        if any(fk_checks) or any(getattr(existing, k) != fields[k] for k in scalar_keys):
+            return True
 
-        if raw_slug:
-            by_slug = Product.objects.filter(slug=raw_slug, wp_id__isnull=True).first()
-            if by_slug is not None and (not raw_sku or by_slug.sku == raw_sku or by_slug.sku.startswith("WP-")):
-                return by_slug
+        desired_qty, threshold = self._desired_inventory(raw_prod)
+        inv = getattr(existing, "inventory", None)
+        if inv is None:
+            return True
+        safe_qty = max(desired_qty, inv.reserved_quantity)
+        if inv.quantity_on_hand != safe_qty or inv.low_stock_threshold != threshold:
+            return True
 
-        return None
+        if variations:
+            existing_vars = {v.sku: v for v in existing.variants.all()}
+            for var in variations:
+                v_id = int(var["id"])
+                v_sku = clean_text(var.get("sku"), max_len=64) or f"{fields['sku'][:45]}-V{v_id}"
+                if v_sku not in existing_vars:
+                    return True
+
+        if self._images_need_sync(existing, raw_prod.get("images") or []):
+            return True
+
+        return False
 
     def _upsert_product(
         self,
         *,
         raw_prod: dict[str, Any],
+        existing: Product | None,
+        fields: dict[str, Any],
         variations: list[dict[str, Any]],
-        existing_by_wp_id: dict[int, Product],
         index: int,
         total: int,
     ):
         wp_id = int(raw_prod["id"])
-        existing = self._find_existing_product(raw_prod, existing_by_wp_id)
-        source_hash = self._compute_product_hash(raw_prod, variations)
 
-        if existing is not None:
-            inv_ok = hasattr(existing, "inventory") and existing.inventory is not None
-            if (
-                existing.wp_id == wp_id
-                and existing.wp_source_hash == source_hash
-                and inv_ok
-                and self._product_images_intact(existing)
-            ):
-                self.stats.products_skipped += 1
-                return
+        if existing is not None and not self._product_has_changes(existing, fields, raw_prod, variations):
+            self._sync_state["products"][str(wp_id)] = {
+                "id": str(existing.id),
+                "sku": existing.sku,
+                "slug": existing.slug,
+            }
+            self.stats.products_skipped += 1
+            return
 
         if self.dry_run:
-            self._transform_product_fields(raw_prod, variations, existing)
             if existing is None:
                 self.stats.products_inserted += 1
             else:
                 self.stats.products_updated += 1
             return
-
-        fields = self._transform_product_fields(raw_prod, variations, existing)
 
         with transaction.atomic():
             if existing is None:
@@ -1413,7 +1469,12 @@ class WordPressCatalogMigrator:
             self._sync_product_variations(product, variations)
             self._sync_product_images(product, raw_prod)
 
-        existing_by_wp_id[wp_id] = product
+        self._sync_state["products"][str(wp_id)] = {
+            "id": str(product.id),
+            "sku": product.sku,
+            "slug": product.slug,
+        }
+
         if created:
             self.stats.products_inserted += 1
             self.logger.info(
@@ -1436,21 +1497,7 @@ class WordPressCatalogMigrator:
             )
 
     def _sync_product_inventory(self, product: Product, raw_prod: dict[str, Any]):
-        manage_stock = bool(raw_prod.get("manage_stock"))
-        stock_qty = raw_prod.get("stock_quantity")
-        stock_status = str(raw_prod.get("stock_status") or "instock").lower()
-        low_threshold = raw_prod.get("low_stock_amount")
-        threshold = max(1, int(low_threshold)) if low_threshold is not None else 5
-
-        if manage_stock and stock_qty is not None:
-            desired_qty = max(0, int(stock_qty))
-        elif stock_status == "outofstock":
-            desired_qty = 0
-        elif stock_status == "onbackorder":
-            desired_qty = 3
-        else:
-            desired_qty = 20
-
+        desired_qty, threshold = self._desired_inventory(raw_prod)
         inv, created = Inventory.objects.get_or_create(
             product=product,
             defaults={
@@ -1460,7 +1507,6 @@ class WordPressCatalogMigrator:
             },
         )
         if not created:
-            # Never lower below active reservations.
             safe_qty = max(desired_qty, inv.reserved_quantity)
             if inv.quantity_on_hand != safe_qty or inv.low_stock_threshold != threshold:
                 inv.quantity_on_hand = safe_qty
@@ -1511,83 +1557,69 @@ class WordPressCatalogMigrator:
 
         wp_images = raw_prod.get("images") or []
         existing_imgs = list(product.images.all())
-        by_wp_img_id = {img.wp_image_id: img for img in existing_imgs if img.wp_image_id is not None}
-        by_url = {img.wp_source_url: img for img in existing_imgs if img.wp_source_url}
-
-        seen_wp_img_ids: set[int] = set()
+        seen_urls: set[str] = set()
         kept_pks: set[Any] = set()
 
         for idx, img_meta in enumerate(wp_images):
             wp_img_id = int(img_meta["id"]) if img_meta.get("id") else None
             src_url = str(img_meta.get("src") or "").strip()
-            alt_text = clean_text(img_meta.get("alt") or raw_prod.get("name"), max_len=255)
+            alt_text = clean_text(img_meta.get("alt") or product.name, max_len=255)
             is_primary = idx == 0
 
-            if not src_url:
+            if not src_url or src_url in seen_urls:
                 continue
-            if wp_img_id is not None:
-                if wp_img_id in seen_wp_img_ids:
-                    continue
-                seen_wp_img_ids.add(wp_img_id)
+            seen_urls.add(src_url)
 
-            existing_img = (by_wp_img_id.get(wp_img_id) if wp_img_id is not None else None) or by_url.get(src_url)
+            matched = self._match_existing_product_image(existing_imgs, wp_img_id, src_url, idx)
             if (
-                existing_img is not None
-                and existing_img.wp_source_url == src_url[:500]
-                and existing_img.image
-                and existing_img.image.name
-                and existing_img.image.storage.exists(existing_img.image.name)
+                matched is not None
+                and matched.pk not in kept_pks
+                and matched.image
+                and matched.image.name
+                and matched.image.storage.exists(matched.image.name)
             ):
-                kept_pks.add(existing_img.pk)
+                kept_pks.add(matched.pk)
                 self.stats.images_reused += 1
                 update_fields = []
-                if existing_img.alt_text != alt_text:
-                    existing_img.alt_text = alt_text
+                if matched.alt_text != alt_text:
+                    matched.alt_text = alt_text
                     update_fields.append("alt_text")
-                if existing_img.is_primary != is_primary:
-                    existing_img.is_primary = is_primary
+                if matched.is_primary != is_primary:
+                    matched.is_primary = is_primary
                     update_fields.append("is_primary")
-                if existing_img.sort_order != idx:
-                    existing_img.sort_order = idx
+                if matched.sort_order != idx:
+                    matched.sort_order = idx
                     update_fields.append("sort_order")
-                if existing_img.wp_image_id != wp_img_id:
-                    existing_img.wp_image_id = wp_img_id
-                    update_fields.append("wp_image_id")
                 if update_fields:
-                    existing_img.save(update_fields=[*update_fields, "updated_at"])
+                    matched.save(update_fields=[*update_fields, "updated_at"])
                 continue
 
             try:
                 raw_bytes = self.client.download_image(src_url)
             except Exception as exc:
                 self.stats.images_failed += 1
-                self.logger.warning(
-                    "Image download failed for wp_id=%s (%s): %s", raw_prod["id"], src_url, exc
-                )
+                self.logger.warning("Image download failed for wp_id=%s (%s): %s", raw_prod["id"], src_url, exc)
                 continue
 
-            img_hash = hashlib.sha256(raw_bytes).hexdigest()
             filename = safe_filename_from_url(src_url, f"wp-{raw_prod['id']}-{idx}")
+            file_stem = Path(filename).stem[:24]
+            file_ext = Path(filename).suffix.lower() or ".jpg"
+            token = f"wpi{wp_img_id or 0}-{short_url_hash(src_url)}"
+            # Keep total path (including "products/") safely under ImageField max_length=100.
+            target_filename = f"{product.slug[:26]}-{idx}-{token}-{file_stem}{file_ext}"
 
-            img_obj = existing_img or ProductImage(product=product)
-            img_obj.alt_text = alt_text
-            img_obj.is_primary = is_primary
-            img_obj.sort_order = idx
-            img_obj.wp_image_id = wp_img_id
-            img_obj.wp_source_url = src_url[:500]
-            img_obj.wp_source_hash = img_hash
-
-            if img_obj.image and img_obj.image.name and img_obj.image.storage.exists(img_obj.image.name):
-                img_obj.image.delete(save=False)
-            target_filename = f"{product.slug[:90]}-{idx}-{filename}"
+            img_obj = ProductImage(
+                product=product,
+                alt_text=alt_text,
+                is_primary=is_primary,
+                sort_order=idx,
+            )
             img_obj.image.save(target_filename, ContentFile(raw_bytes), save=True)
             kept_pks.add(img_obj.pk)
             self.stats.product_images_downloaded += 1
 
-        # Remove stale WP-managed gallery images no longer present on WP product
-        # (only when at least 1 WP image remains or WP gallery intentionally empty, while keeping manual non-WP uploads).
         for old_img in existing_imgs:
-            if old_img.wp_image_id is not None and old_img.pk not in kept_pks:
+            if old_img.pk not in kept_pks:
                 if old_img.image and old_img.image.name and old_img.image.storage.exists(old_img.image.name):
                     old_img.image.delete(save=False)
                 old_img.delete()
@@ -1647,6 +1679,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Path to write raw extracted WordPress catalog snapshot JSON.",
     )
     parser.add_argument(
+        "--state-file",
+        default=os.environ.get("WP_SYNC_STATE_FILE", str(DEFAULT_STATE_PATH)),
+        help="Path to persist local WordPress external ID -> UUID sync state JSON.",
+    )
+    parser.add_argument(
         "--log-file",
         default=os.environ.get("WP_MIGRATION_LOG_FILE", str(DEFAULT_LOG_PATH)),
         help="Path for persistent migration log file.",
@@ -1690,6 +1727,7 @@ def main(argv: list[str] | None = None) -> int:
                 logger=logger,
             )
             export_path = Path(args.export_json) if args.export_json else None
+            state_path = Path(args.state_file) if args.state_file else None
             migrator = WordPressCatalogMigrator(
                 client=client,
                 logger=logger,
@@ -1697,6 +1735,7 @@ def main(argv: list[str] | None = None) -> int:
                 skip_images=args.skip_images,
                 limit=args.limit,
                 export_path=export_path,
+                state_path=state_path,
             )
             stats = migrator.run()
     except Exception as exc:
