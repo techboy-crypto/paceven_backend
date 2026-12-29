@@ -51,8 +51,8 @@ jobs:
             # Apply database migrations
             python manage.py migrate --noinput
 
-            # Attach shortcut category images idempotently
-            python manage.py seed_category_images --fail-on-missing
+            # Previous category seeding command preserved for reference (disabled so only WordPress migration syncs catalog data)
+            # python manage.py seed_category_images --fail-on-missing
 
             # Collect static files
             python manage.py collectstatic --noinput

@@ -14,18 +14,18 @@ class ProductVariantInline(admin.TabularInline):
 
 @admin.register(Category)
 class CategoryAdmin(admin.ModelAdmin):
-    list_display = ["name", "slug", "parent", "wp_id", "is_shortcut", "sort_order", "is_active"]
+    list_display = ["name", "slug", "parent", "is_shortcut", "sort_order", "is_active"]
     list_filter = ["is_active", "is_shortcut", "parent"]
-    search_fields = ["name", "slug", "wp_id"]
+    search_fields = ["name", "slug"]
     prepopulated_fields = {"slug": ("name",)}
     ordering = ["sort_order", "name"]
 
 
 @admin.register(Brand)
 class BrandAdmin(admin.ModelAdmin):
-    list_display = ["name", "slug", "wp_id", "is_active"]
+    list_display = ["name", "slug", "is_active"]
     list_filter = ["is_active"]
-    search_fields = ["name", "slug", "wp_id"]
+    search_fields = ["name", "slug"]
     prepopulated_fields = {"slug": ("name",)}
     ordering = ["name"]
 
@@ -35,7 +35,6 @@ class ProductAdmin(admin.ModelAdmin):
     list_display = [
         "name",
         "sku",
-        "wp_id",
         "brand",
         "category",
         "price",
@@ -45,6 +44,6 @@ class ProductAdmin(admin.ModelAdmin):
         "is_active",
     ]
     list_filter = ["is_active", "is_new", "is_popular", "is_bestseller", "brand", "category"]
-    search_fields = ["name", "slug", "sku", "model_number", "wp_id"]
+    search_fields = ["name", "slug", "sku", "model_number"]
     prepopulated_fields = {"slug": ("name",)}
     inlines = [ProductImageInline, ProductVariantInline]

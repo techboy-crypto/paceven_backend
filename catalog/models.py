@@ -24,11 +24,6 @@ class Category(BaseUUIDModel):
     shortcut_sort_order = models.PositiveSmallIntegerField(default=0)
     sort_order = models.PositiveSmallIntegerField(default=0)
     is_active = models.BooleanField(default=True, db_index=True)
-    wp_id = models.BigIntegerField(null=True, blank=True, unique=True, db_index=True)
-    wp_parent_id = models.BigIntegerField(null=True, blank=True)
-    wp_image_id = models.BigIntegerField(null=True, blank=True)
-    wp_image_url = models.URLField(max_length=500, blank=True, default="")
-    wp_metadata = models.JSONField(default=dict, blank=True)
 
     class Meta:
         verbose_name_plural = "Categories"
@@ -61,7 +56,6 @@ class Brand(BaseUUIDModel):
     slug = models.SlugField(max_length=130, unique=True, db_index=True)
     logo = models.ImageField(upload_to="brands/", null=True, blank=True)
     is_active = models.BooleanField(default=True, db_index=True)
-    wp_id = models.BigIntegerField(null=True, blank=True, unique=True, db_index=True)
 
     class Meta:
         ordering = ["name"]
@@ -113,13 +107,6 @@ class Product(BaseUUIDModel):
     rating = models.DecimalField(max_digits=3, decimal_places=2, default=Decimal("0.00"))
     review_count = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True, db_index=True)
-    wp_id = models.BigIntegerField(null=True, blank=True, unique=True, db_index=True)
-    wp_status = models.CharField(max_length=32, blank=True, default="")
-    wp_type = models.CharField(max_length=32, blank=True, default="")
-    wp_tags = models.JSONField(default=list, blank=True)
-    wp_attributes = models.JSONField(default=list, blank=True)
-    wp_metadata = models.JSONField(default=dict, blank=True)
-    wp_source_hash = models.CharField(max_length=64, blank=True, default="")
 
     class Meta:
         ordering = ["-is_new", "-created_at"]
@@ -153,9 +140,6 @@ class ProductImage(BaseUUIDModel):
     alt_text = models.CharField(max_length=255, blank=True, default="")
     is_primary = models.BooleanField(default=False)
     sort_order = models.PositiveSmallIntegerField(default=0)
-    wp_image_id = models.BigIntegerField(null=True, blank=True, db_index=True)
-    wp_source_url = models.URLField(max_length=500, blank=True, default="")
-    wp_source_hash = models.CharField(max_length=64, blank=True, default="")
 
     class Meta:
         ordering = ["sort_order", "created_at"]

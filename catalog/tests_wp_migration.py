@@ -8,8 +8,7 @@ from unittest.mock import MagicMock
 from django.test import TestCase, override_settings
 from PIL import Image
 
-from catalog.models import Brand, Category, Product, ProductImage
-from inventory.models import Inventory
+from catalog.models import Category, Product
 from wordpress_product_migration import (
     MigrationLock,
     WordPressCatalogMigrator,
@@ -25,7 +24,7 @@ def _make_png_bytes(color=(30, 100, 200)) -> bytes:
 
 
 class WordPressMigrationTests(TestCase):
-    """Verify idempotent WordPress migration mapping, duplicate prevention, updates, and locking."""
+    """Verify idempotent WordPress migration onto existing Django fields without schema changes."""
 
     def setUp(self):
         self.media_dir = tempfile.TemporaryDirectory()
@@ -72,6 +71,7 @@ class WordPressMigrationTests(TestCase):
         img1 = _make_png_bytes((200, 50, 50))
         img2 = _make_png_bytes((50, 200, 50))
         cat_img = _make_png_bytes((50, 50, 200))
+        state_file = Path(self.media_dir.name) / "wp_sync_state.json"
 
         wp_cats = [
             {
@@ -99,8 +99,8 @@ class WordPressMigrationTests(TestCase):
         wp_prods = [
             {
                 "id": 9001,
-                "name": "Dell Latitude 7440 &amp; Dock",
-                "slug": "dell-latitude-7440",
+                "name": "Dell Latitude 7440 &amp; Dock Very Long Enterprise Workstation Edition Laptop",
+                "slug": "dell-latitude-7440-very-long-enterprise-workstation-edition-laptop-model-1234",
                 "type": "simple",
                 "status": "publish",
                 "catalog_visibility": "visible",
@@ -139,10 +139,10 @@ class WordPressMigrationTests(TestCase):
         }
 
         with override_settings(MEDIA_ROOT=self.media_dir.name):
-            # Run 1: initial import
+            # Run 1: initial import onto existing schema
             c1 = self._build_mock_client(wp_cats, wp_brands, wp_prods, img_map)
             s1 = WordPressCatalogMigrator(
-                client=c1, logger=self.logger, export_path=None
+                client=c1, logger=self.logger, export_path=None, state_path=state_file
             ).run()
 
             self.assertEqual(s1.categories_inserted, 2)
@@ -150,9 +150,12 @@ class WordPressMigrationTests(TestCase):
             self.assertEqual(s1.product_images_downloaded, 2)
             self.assertEqual(s1.category_images_downloaded, 1)
 
-            prod = Product.objects.get(wp_id=9001)
+            prod = Product.objects.get(sku="LAT-7440")
             original_uuid = prod.id
-            self.assertEqual(prod.name, "Dell Latitude 7440 & Dock")
+            self.assertEqual(
+                prod.name,
+                "Dell Latitude 7440 & Dock Very Long Enterprise Workstation Edition Laptop",
+            )
             self.assertEqual(prod.price, Decimal("125000.00"))
             self.assertEqual(prod.previous_price, Decimal("140000.00"))
             self.assertEqual(prod.category.slug, "computers-laptops")
@@ -162,10 +165,10 @@ class WordPressMigrationTests(TestCase):
             self.assertEqual(prod.inventory.quantity_on_hand, 8)
             self.assertEqual(prod.images.count(), 2)
 
-            # Run 2: repeat identical sync -> zero inserts, zero updates, zero downloads
+            # Run 2: repeat sync -> zero inserts, zero updates, zero image downloads
             c2 = self._build_mock_client(wp_cats, wp_brands, wp_prods, img_map)
             s2 = WordPressCatalogMigrator(
-                client=c2, logger=self.logger, export_path=None
+                client=c2, logger=self.logger, export_path=None, state_path=state_file
             ).run()
             self.assertEqual(s2.categories_inserted, 0)
             self.assertEqual(s2.categories_updated, 0)
@@ -176,6 +179,19 @@ class WordPressMigrationTests(TestCase):
             self.assertEqual(s2.category_images_downloaded, 0)
             self.assertEqual(c2.download_image.call_count, 0)
 
+            # Run 2b: repeat sync WITHOUT state file -> STILL zero duplicates purely from DB fields!
+            state_file.unlink()
+            c2b = self._build_mock_client(wp_cats, wp_brands, wp_prods, img_map)
+            s2b = WordPressCatalogMigrator(
+                client=c2b, logger=self.logger, export_path=None, state_path=state_file
+            ).run()
+            self.assertEqual(s2b.categories_inserted, 0)
+            self.assertEqual(s2b.categories_updated, 0)
+            self.assertEqual(s2b.products_inserted, 0)
+            self.assertEqual(s2b.products_updated, 0)
+            self.assertEqual(s2b.products_skipped, 1)
+            self.assertEqual(c2b.download_image.call_count, 0)
+
             # Run 3: WordPress price changes and product becomes draft -> updates in-place, preserves UUID
             wp_prods_updated = [dict(wp_prods[0])]
             wp_prods_updated[0]["sale_price"] = ""
@@ -183,10 +199,10 @@ class WordPressMigrationTests(TestCase):
             wp_prods_updated[0]["status"] = "draft"
             c3 = self._build_mock_client(wp_cats, wp_brands, wp_prods_updated, img_map)
             s3 = WordPressCatalogMigrator(
-                client=c3, logger=self.logger, export_path=None
+                client=c3, logger=self.logger, export_path=None, state_path=state_file
             ).run()
             self.assertEqual(s3.products_updated, 1)
-            self.assertEqual(s3.product_images_downloaded, 0)  # existing 2 images reused
+            self.assertEqual(s3.product_images_downloaded, 0)
             self.assertEqual(s3.images_reused, 2)
 
             prod.refresh_from_db()
@@ -198,7 +214,7 @@ class WordPressMigrationTests(TestCase):
             # Run 4: Product removed from WordPress response -> NOT automatically deleted from DB
             c4 = self._build_mock_client(wp_cats, wp_brands, [], img_map)
             WordPressCatalogMigrator(
-                client=c4, logger=self.logger, export_path=None
+                client=c4, logger=self.logger, export_path=None, state_path=state_file
             ).run()
             self.assertTrue(Product.objects.filter(pk=original_uuid).exists())
 
