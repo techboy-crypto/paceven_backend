@@ -7,3 +7,5 @@ media/
 staticfiles/
 .idea/
 .pytest_cache/
+logs/
+locks/
