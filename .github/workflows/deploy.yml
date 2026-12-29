@@ -111,12 +111,11 @@ jobs:
 
           mkdir -p locks logs media/products media/categories media/brands
 
-          # Ensure only one migration process runs at a time; non-zero exit signals failure
-          # while leaving the already-restarted Gunicorn backend uninterrupted.
-          flock -n /home/ubuntu/paceven_backend/locks/wordpress_migration.lock \
-            python wordpress_product_migration.py \
-              --fail-on-error \
-              --log-file /home/ubuntu/paceven_backend/logs/wordpress_migration.log
+          # Python's MigrationLock enforces exclusive locking on locks/wordpress_migration.lock;
+          # a non-zero exit signals failure while leaving the restarted Gunicorn service running.
+          python wordpress_product_migration.py \
+            --fail-on-error \
+            --log-file /home/ubuntu/paceven_backend/logs/wordpress_migration.log
 
           chmod -R a+rX /home/ubuntu/paceven_backend/media
           echo "WordPress catalog migration completed successfully!"
