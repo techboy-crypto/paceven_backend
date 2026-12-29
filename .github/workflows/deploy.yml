@@ -1,4 +1,3 @@
-
 name: Deploy Paceven Backend
 
 on:
@@ -6,6 +5,10 @@ on:
     branches:
       - main
   workflow_dispatch:
+
+concurrency:
+  group: paceven-backend-deploy
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -26,7 +29,7 @@ jobs:
         run: |
           ssh -i ~/.ssh/paceven.pem \
             ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }} << 'EOF'
-            
+
             set -e
 
             cd /home/ubuntu/paceven_backend
@@ -70,3 +73,52 @@ jobs:
             echo "Backend deployment successful!"
 
           EOF
+
+      - name: Run WordPress catalog migration
+        if: success()
+        env:
+          WP_BASE_URL: ${{ secrets.WP_BASE_URL }}
+          WP_USERNAME: ${{ secrets.WP_USERNAME }}
+          WP_PASSWORD: ${{ secrets.WP_PASSWORD }}
+          WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
+          WC_CONSUMER_KEY: ${{ secrets.WC_CONSUMER_KEY }}
+          WC_CONSUMER_SECRET: ${{ secrets.WC_CONSUMER_SECRET }}
+        run: |
+          ENV_PAYLOAD=$(python3 -c '
+          import os, shlex
+          keys = ["WP_BASE_URL", "WP_USERNAME", "WP_PASSWORD", "WP_APP_PASSWORD", "WC_CONSUMER_KEY", "WC_CONSUMER_SECRET"]
+          for k in keys:
+              v = os.environ.get(k, "")
+              if v:
+                  print(f"export {k}={shlex.quote(v)}")
+          ')
+
+          {
+            printf '%s\n' "$ENV_PAYLOAD"
+            cat << 'REMOTE_SCRIPT'
+          set -euo pipefail
+
+          cd /home/ubuntu/paceven_backend
+          source .venv/bin/activate
+
+          # Fallback to server .env if GitHub Secrets were not configured explicitly
+          if [ -z "${WC_CONSUMER_KEY:-}" ] && [ -z "${WP_PASSWORD:-}" ] && [ -z "${WP_APP_PASSWORD:-}" ] && [ -f .env ]; then
+            set -a
+            # shellcheck disable=SC1091
+            source .env
+            set +a
+          fi
+
+          mkdir -p locks logs media/products media/categories media/brands
+
+          # Ensure only one migration process runs at a time; non-zero exit signals failure
+          # while leaving the already-restarted Gunicorn backend uninterrupted.
+          flock -n /home/ubuntu/paceven_backend/locks/wordpress_migration.lock \
+            python wordpress_product_migration.py \
+              --fail-on-error \
+              --log-file /home/ubuntu/paceven_backend/logs/wordpress_migration.log
+
+          chmod -R a+rX /home/ubuntu/paceven_backend/media
+          echo "WordPress catalog migration completed successfully!"
+          REMOTE_SCRIPT
+          } | ssh -i ~/.ssh/paceven.pem -T "${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}"
