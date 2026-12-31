@@ -7,7 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.text import slugify
 
-from content.models import BlogCategory, BlogPost
+from content.models import BlogCategory, BlogPost, StoreContactInfo
 
 DEFAULT_FRONTEND_IMAGES_DIR = Path(
     r"e:\Auroratech\dukatech-main\dukatech-main\public\images"
@@ -238,6 +238,13 @@ class Command(BaseCommand):
             )
             _attach_image_if_available(
                 post, "featured_image", images_dir, post_spec.get("image_filename")
+            )
+
+        if not StoreContactInfo.objects.exists():
+            StoreContactInfo.objects.create(
+                address="Tech Hub Plaza M2, Kimathi Way, Nairobi",
+                phone_number="0739315099",
+                email_address="sales@paceven.co.ke",
             )
 
         self.stdout.write(

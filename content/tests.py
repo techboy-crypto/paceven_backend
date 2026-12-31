@@ -4,7 +4,13 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from content.models import BlogPost, CallbackRequest, ContactInquiry, NotificationLog
+from content.models import (
+    BlogPost,
+    CallbackRequest,
+    ContactInquiry,
+    NotificationLog,
+    StoreContactInfo,
+)
 
 
 class ContentPhase11APITests(APITestCase):
@@ -120,3 +126,80 @@ class ContentPhase11APITests(APITestCase):
         self.assertEqual(data["name"], "Paceven Electronics")
         self.assertIn("delivery", data["policies"])
         self.assertIn("returns", data["policies"])
+
+    def test_dynamic_contact_info_endpoint_and_admin_updates(self):
+        from django.contrib import admin
+        from django.contrib.auth import get_user_model
+
+        # Initial seeded record should exist and be returned by /contact-info/ and /store/info/
+        url = reverse("content:contact-info")
+        res = self.client.get(url)
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        data = res.json()["data"]
+        self.assertEqual(data["address"], "Tech Hub Plaza M2, Kimathi Way, Nairobi")
+        self.assertEqual(data["phone_number"], "0739315099")
+        self.assertEqual(data["email_address"], "sales@paceven.co.ke")
+        self.assertIn("no-store", res.headers.get("Cache-Control", ""))
+
+        # Verify model is registered in Django Admin and supports create/edit/delete
+        self.assertIn(StoreContactInfo, admin.site._registry)
+        User = get_user_model()
+        staff = User.objects.create_superuser(
+            email="admin-contact@example.com",
+            password="StrongPassword123!",
+            first_name="Admin",
+            last_name="User",
+        )
+        self.client.force_login(staff)
+
+        contact = StoreContactInfo.objects.first()
+        change_url = reverse("admin:content_storecontactinfo_change", args=[contact.id])
+        change_res = self.client.post(
+            change_url,
+            {
+                "address": "Westlands Square 4F, Nairobi",
+                "phone_number": "+254 722 111 222",
+                "email_address": "support@paceven.co.ke",
+            },
+        )
+        self.assertEqual(change_res.status_code, status.HTTP_302_FOUND)
+
+        # Updated record should reflect immediately across both endpoints
+        updated_res = self.client.get(url)
+        self.assertEqual(updated_res.status_code, status.HTTP_200_OK)
+        updated_data = updated_res.json()["data"]
+        self.assertEqual(updated_data["address"], "Westlands Square 4F, Nairobi")
+        self.assertEqual(updated_data["phone_number"], "+254 722 111 222")
+        self.assertEqual(updated_data["email_address"], "support@paceven.co.ke")
+
+        store_res = self.client.get(reverse("content:store-info"))
+        store_data = store_res.json()["data"]
+        self.assertEqual(store_data["address"], "Westlands Square 4F, Nairobi")
+        self.assertEqual(store_data["phones"], ["+254 722 111 222"])
+        self.assertEqual(store_data["email"], "support@paceven.co.ke")
+
+        # Creating another record in Django Admin should supersede previous one
+        add_url = reverse("admin:content_storecontactinfo_add")
+        add_res = self.client.post(
+            add_url,
+            {
+                "address": "Mombasa Road Tech Park",
+                "phone_number": "+254 733 444 555",
+                "email_address": "desk@paceven.co.ke",
+            },
+        )
+        self.assertEqual(add_res.status_code, status.HTTP_302_FOUND)
+        latest_data = self.client.get(url).json()["data"]
+        self.assertEqual(latest_data["address"], "Mombasa Road Tech Park")
+        self.assertEqual(latest_data["phone_number"], "+254 733 444 555")
+        self.assertEqual(latest_data["email_address"], "desk@paceven.co.ke")
+
+        # Empty DB must return null / empty strings without hardcoded values
+        StoreContactInfo.objects.all().delete()
+        empty_res = self.client.get(url)
+        self.assertEqual(empty_res.status_code, status.HTTP_200_OK)
+        self.assertIsNone(empty_res.json()["data"])
+        empty_store = self.client.get(reverse("content:store-info")).json()["data"]
+        self.assertEqual(empty_store["address"], "")
+        self.assertEqual(empty_store["phones"], [])
+        self.assertEqual(empty_store["email"], "")

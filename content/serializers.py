@@ -6,6 +6,7 @@ from content.models import (
     BlogPost,
     CallbackRequest,
     ContactInquiry,
+    StoreContactInfo,
 )
 from content.services import notify_callback_request, notify_contact_inquiry
 from core.utils import build_media_url
@@ -128,13 +129,22 @@ class CallbackRequestSerializer(serializers.ModelSerializer):
         return callback
 
 
+class StoreContactInfoSerializer(serializers.ModelSerializer):
+    """Serializer exposing storefront address, phone number, and email from database."""
+
+    class Meta:
+        model = StoreContactInfo
+        fields = ["id", "address", "phone_number", "email_address", "updated_at"]
+        read_only_fields = ["id", "updated_at"]
+
+
 class StoreInfoSerializer(serializers.Serializer):
     """Read-only storefront contact metadata and policy copy serializer."""
 
     name = serializers.CharField()
-    address = serializers.CharField()
+    address = serializers.CharField(allow_blank=True)
     phones = serializers.ListField(child=serializers.CharField())
-    email = serializers.EmailField()
+    email = serializers.EmailField(allow_blank=True)
     hours = serializers.DictField()
     policies = serializers.DictField()
 

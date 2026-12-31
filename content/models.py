@@ -168,3 +168,19 @@ class NotificationLog(BaseUUIDModel):
 
     def __str__(self):
         return f"[{self.channel}:{self.status}] {self.recipient} - {self.subject}"
+
+
+class StoreContactInfo(BaseUUIDModel):
+    """Dynamic storefront address, phone, and email managed from Django Admin."""
+
+    address = models.CharField(max_length=255)
+    phone_number = models.CharField(max_length=40)
+    email_address = models.EmailField()
+
+    class Meta:
+        verbose_name = "Contact Information"
+        verbose_name_plural = "Contact Information"
+        ordering = ["-updated_at", "-created_at"]
+
+    def __str__(self):
+        return f"{self.address} | {self.phone_number} | {self.email_address}"

@@ -13,6 +13,7 @@ from content.views import (
     BlogPostRetrieveAPIView,
     CallbackCreateAPIView,
     ContactCreateAPIView,
+    StoreContactInfoRetrieveAPIView,
     StoreInfoRetrieveAPIView,
 )
 
@@ -27,6 +28,7 @@ urlpatterns = [
     path("blog/posts/", BlogPostListAPIView.as_view(), name="blog-post-list"),
     path("blog/posts/<slug:slug>/", BlogPostRetrieveAPIView.as_view(), name="blog-post-detail"),
     path("contact/", ContactCreateAPIView.as_view(), name="contact-create"),
+    path("contact-info/", StoreContactInfoRetrieveAPIView.as_view(), name="contact-info"),
     path("callbacks/", CallbackCreateAPIView.as_view(), name="callback-create"),
     path("store/info/", StoreInfoRetrieveAPIView.as_view(), name="store-info"),
     path("admin/inquiries/", AdminInquiryListAPIView.as_view(), name="admin-inquiry-list"),
