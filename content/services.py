@@ -1,8 +1,9 @@
+from copy import deepcopy
 import logging
 from django.conf import settings
 from django.core.mail import send_mail
 
-from content.models import NotificationLog
+from content.models import NotificationLog, StoreContactInfo
 
 logger = logging.getLogger("content")
 
@@ -160,6 +161,34 @@ def dispatch_notification(
         log_entry.save(update_fields=["status", "error_message", "updated_at"])
 
     return log_entry
+
+
+def get_latest_contact_info():
+    """Return the most recently created/updated StoreContactInfo record from the database."""
+    return StoreContactInfo.objects.order_by("-updated_at", "-created_at").first()
+
+
+def get_store_info_payload():
+    """Build store metadata payload combining policies with DB-backed contact details."""
+    payload = deepcopy(STORE_INFO_PAYLOAD)
+    contact = get_latest_contact_info()
+    if contact is not None:
+        payload["address"] = contact.address
+        payload["phones"] = [contact.phone_number] if contact.phone_number else []
+        payload["email"] = contact.email_address
+        payload["policies"]["delivery"]["sections"][1]["body"] = (
+            f"Collect your order free of charge at {contact.address} "
+            "after receiving your ready-for-pickup confirmation."
+        )
+        payload["policies"]["stores"]["sections"][0]["body"] = (
+            f"{contact.address}. Open Monday–Friday "
+            "8:00 a.m – 5:30 p.m and Saturday 9:00 a.m – 2:30 p.m."
+        )
+    else:
+        payload["address"] = ""
+        payload["phones"] = []
+        payload["email"] = ""
+    return payload
 
 
 def notify_contact_inquiry(inquiry):

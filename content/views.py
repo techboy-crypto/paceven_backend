@@ -14,9 +14,10 @@ from content.serializers import (
     BlogPostSummarySerializer,
     CallbackRequestSerializer,
     ContactInquirySerializer,
+    StoreContactInfoSerializer,
     StoreInfoSerializer,
 )
-from content.services import STORE_INFO_PAYLOAD
+from content.services import get_latest_contact_info, get_store_info_payload
 from core.mixins import APIResponseModelViewSetMixin
 from core.pagination import StandardPagination
 from core.responses import APIResponse
@@ -144,6 +145,37 @@ class CallbackCreateAPIView(CreateAPIView):
         )
 
 
+NO_STORE_CACHE_HEADERS = {
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+}
+
+
+class StoreContactInfoRetrieveAPIView(RetrieveAPIView):
+    """Retrieve the latest dynamic storefront contact info from the database."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    serializer_class = StoreContactInfoSerializer
+
+    def get_object(self):
+        return get_latest_contact_info()
+
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if instance is None:
+            return APIResponse.success(
+                data=None,
+                message="Contact information is not configured",
+                headers=NO_STORE_CACHE_HEADERS,
+            )
+        serializer = self.get_serializer(instance)
+        return APIResponse.success(
+            data=serializer.data,
+            message="Contact information retrieved successfully",
+            headers=NO_STORE_CACHE_HEADERS,
+        )
+
+
 class StoreInfoRetrieveAPIView(RetrieveAPIView):
     """Return store location, business hours, contacts, and policy info."""
 
@@ -152,13 +184,14 @@ class StoreInfoRetrieveAPIView(RetrieveAPIView):
     serializer_class = StoreInfoSerializer
 
     def get_object(self):
-        return STORE_INFO_PAYLOAD
+        return get_store_info_payload()
 
     def retrieve(self, request, *args, **kwargs):
         serializer = self.get_serializer(self.get_object())
         return APIResponse.success(
             data=serializer.data,
             message="Store information retrieved successfully",
+            headers=NO_STORE_CACHE_HEADERS,
         )
 
 
